@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;700;800&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
-<title>Greenfield Secondary School — Check Your Result</title>
+<title>Check Your Result</title>
 <style>
   :root {
     --navy: #58CC02;
@@ -280,7 +280,7 @@
   @media print {
     body { background: #fff; padding: 0; }
     .wrap { max-width: 100%; }
-    #loginView, #loadingView, #emptyState, #pinUsage, button { display: none !important; }
+    #loginView, #loadingView, #emptyState, #pinUsage, .school-header, button { display: none !important; }
     .card { border: none; padding: 0; }
   }
 </style>
@@ -289,8 +289,8 @@
 <div class="wrap">
 
   <div class="school-header">
-    <div class="crest">GS</div>
-    <h1>Greenfield Secondary School</h1>
+    <div class="crest" data-school-crest></div>
+    <h1 data-school-name></h1>
     <p>Student result portal</p>
   </div>
 
@@ -303,7 +303,7 @@
     <label for="admissionNo">Admission number</label>
     <input type="text" id="admissionNo" placeholder="e.g. 245" />
 
-    <label for="surname">Surname</label>
+    <label for="surname">Surname (family name only)</label>
     <input type="text" id="surname" placeholder="e.g. Johnson" />
 
     <label for="resultType">Which result</label>
@@ -344,6 +344,7 @@
 
   <!-- RESULT VIEW -->
   <div class="card" id="resultView">
+    <div id="resultLetterhead"></div>
     <div class="student-line">
       <div class="avatar" id="studentAvatar">--</div>
       <div>
@@ -407,6 +408,7 @@
 
 </div>
 
+<script src="/branding.js"></script>
 <script>
   // Change this if your backend runs somewhere other than localhost:4000
   const API_BASE = window.location.origin; // always same-origin — this server serves both the pages and the API
@@ -566,6 +568,7 @@
   }
 
   function renderResult(data) {
+    document.getElementById('resultLetterhead').innerHTML = window.schoolLetterheadHTML ? window.schoolLetterheadHTML() : '';
     document.getElementById('emptyState').style.display = 'none';
     document.getElementById('resultView').style.display = 'block';
 
@@ -642,6 +645,7 @@
   }
 
   function renderMidTermResult(data) {
+    document.getElementById('resultLetterhead').innerHTML = window.schoolLetterheadHTML ? window.schoolLetterheadHTML() : '';
     document.getElementById('emptyState').style.display = 'none';
     document.getElementById('resultView').style.display = 'block';
 

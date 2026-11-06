@@ -15,24 +15,23 @@ router.post('/login', async (req, res) => {
     return res.status(400).json({ error: 'admission_no and surname are required' });
   }
 
-  const typed = String(surname).trim();
-  if (typed.length < 2) {
+  // Extra spaces and capital letters don't matter, but the SURNAME must match exactly —
+  // not a first name, not a middle name, not part of a surname, and no wildcard characters.
+  const typed = String(surname).trim().replace(/\s+/g, ' ');
+  if (!typed) {
     return res.status(400).json({ error: 'Please enter your surname' });
   }
 
   try {
-    // The typed surname must match a WHOLE word of the student's name (or the whole name) —
-    // never just a few letters, and never wildcard characters like % or _.
     const { rows } = await pool.query(
-      `SELECT id, name, admission_no, class, photo_url FROM students
+      `SELECT id, name, surname, first_name, middle_name, admission_no, class, photo_url FROM students
        WHERE admission_no = $1
-         AND ( lower(trim(name)) = lower($2)
-               OR lower($2) = ANY(regexp_split_to_array(lower(trim(name)), '[\\s,]+')) )`,
+         AND lower(regexp_replace(trim(surname), '\\s+', ' ', 'g')) = lower($2)`,
       [String(admission_no).trim(), typed]
     );
 
     if (rows.length === 0) {
-      return res.status(404).json({ error: 'No matching student found' });
+      return res.status(404).json({ error: 'No matching student found. Check your admission number and surname.' });
     }
 
     res.json({ student: rows[0] });

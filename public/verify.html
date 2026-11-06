@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;700;800&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
-<title>ResultPro — Verify a result</title>
+<title>Verify a result</title>
 <style>
   :root {
     --navy: #58CC02; --navy-light: #46A302; --gold: #FFC800; --cream: #F7F7F7;
@@ -36,13 +36,14 @@
 <body>
 <div class="wrap">
   <div class="brand">
-    <div class="crest">RP</div>
-    <h1>ResultPro</h1>
+    <div class="crest" data-school-crest></div>
+    <h1 data-school-name></h1>
     <p>Result verification</p>
   </div>
   <div class="card" id="card"><p class="msg">Checking this result…</p></div>
 </div>
 
+<script src="/branding.js"></script>
 <script>
   const API_BASE = window.location.origin;
   const q = new URLSearchParams(window.location.search);

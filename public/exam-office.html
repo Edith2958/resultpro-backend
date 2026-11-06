@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;700;800&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
-<title>Greenfield Secondary School — Exam Office</title>
+<title>Exam Office</title>
 <style>
   :root {
     --navy: #58CC02;
@@ -206,8 +206,8 @@
 <!-- LOGIN -->
 <div class="wrap narrow" id="loginWrap">
   <div class="school-header">
-    <div class="crest">GS</div>
-    <h1>Greenfield Secondary School</h1>
+    <div class="crest" data-school-crest></div>
+    <h1 data-school-name></h1>
     <p>Exam office login</p>
   </div>
   <div class="card">
@@ -226,8 +226,8 @@
 <!-- MAIN APP -->
 <div class="wrap" id="appWrap" style="display:none;">
   <div class="school-header">
-    <div class="crest">GS</div>
-    <h1>Greenfield Secondary School</h1>
+    <div class="crest" data-school-crest></div>
+    <h1 data-school-name></h1>
     <p>Exam office control panel</p>
   </div>
 
@@ -249,22 +249,29 @@
         <button onclick="switchTab('termSettings', 'Deadlines')">⏳ Deadlines</button>
         <button onclick="switchTab('fees', 'Fees')">💳 Fees</button>
         <button onclick="switchTab('pins', 'PINs')">🔑 PINs</button>
+        <button onclick="switchTab('school', 'School profile')">🏫 School profile</button>
       </div>
     </div>
 
     <!-- STUDENTS -->
     <div id="tab-students">
       <p class="section-title">Students</p>
+      <div class="add-form cols-4" style="border-bottom:none; padding-bottom:0; margin-bottom:8px;">
+        <div><label>Surname</label><input type="text" id="newStudentSurname" placeholder="e.g. Johnson" maxlength="100" /></div>
+        <div><label>First name</label><input type="text" id="newStudentFirstName" placeholder="e.g. Amaka" maxlength="100" /></div>
+        <div><label>Middle name (optional)</label><input type="text" id="newStudentMiddleName" placeholder="e.g. Grace" maxlength="100" /></div>
+        <div></div>
+      </div>
       <div class="add-form cols-4">
-        <div><label>Full name</label><input type="text" id="newStudentName" placeholder="e.g. Amaka Johnson" /></div>
         <div><label>Admission no.</label><input type="text" id="newStudentAdmissionNo" placeholder="e.g. 246" /></div>
         <div><label>Class</label><select id="newStudentClass"></select></div>
+        <div></div>
         <button class="primary" onclick="addStudent()">Add student</button>
       </div>
 
       <div style="border: 2px dashed var(--border); border-radius: 14px; padding: 14px; margin-bottom: 18px;">
         <p style="font-size:12px; font-weight:700; margin:0 0 4px;">Bulk add from Excel/CSV</p>
-        <p class="empty-note" style="text-align:left; padding:0 0 10px;">File needs columns: <strong>Name</strong>, <strong>Admission No</strong>, <strong>Class</strong> (e.g. JSS1A). One row per student.</p>
+        <p class="empty-note" style="text-align:left; padding:0 0 10px;">File needs columns: <strong>Surname</strong>, <strong>First Name</strong>, <strong>Middle Name</strong> (optional), <strong>Admission No</strong>, <strong>Class</strong> (e.g. JSS1A). One row per student. A single "Name" column is not accepted.</p>
         <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
           <input type="file" id="bulkImportFile" accept=".xlsx,.xls,.csv" style="flex:1; min-width:200px; padding:6px;" />
           <button class="primary" onclick="bulkImportStudents()">Upload</button>
@@ -408,6 +415,45 @@
     </div>
 
     <!-- PINS (read-only) -->
+    <!-- SCHOOL PROFILE -->
+    <div id="tab-school" style="display:none;">
+      <p class="section-title">School profile</p>
+      <p class="empty-note" style="text-align:left; padding:0 0 12px;">The name and logo show on every page. The name, address, phone and email also appear at the top of each printed mid-term and full-term result.</p>
+
+      <label for="schoolName">School name</label>
+      <input type="text" id="schoolName" maxlength="120" style="margin-bottom:12px;" />
+
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:12px;">
+        <div><label for="schoolEmail">Email</label><input type="email" id="schoolEmail" maxlength="120" placeholder="e.g. info@yourschool.edu.ng" /></div>
+        <div><label for="schoolPhone">Phone</label><input type="text" id="schoolPhone" maxlength="60" placeholder="e.g. 0803 000 0000" /></div>
+      </div>
+
+      <label for="schoolAddress">Address</label>
+      <textarea id="schoolAddress" rows="2" maxlength="250" placeholder="e.g. 12 School Road, Ikeja, Lagos" style="width:100%; padding:9px 10px; font-size:13px; border:1px solid var(--border); border-radius:4px; background:var(--cream); color:var(--text); font-family:inherit; margin-bottom:14px; resize:vertical;"></textarea>
+
+      <button class="primary" onclick="saveSchoolProfile()">Save details</button>
+
+      <div style="border-top:1px solid var(--border); margin-top:22px; padding-top:18px;">
+        <p class="section-title" style="font-size:13px;">School logo</p>
+        <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
+          <div id="logoPreview" style="width:130px; height:84px; border:2px dashed var(--border); border-radius:12px; display:flex; align-items:center; justify-content:center; font-size:11px; color:var(--text-soft); text-align:center; overflow:hidden; background:#fff;">No logo yet</div>
+          <div style="flex:1; min-width:200px;">
+            <input type="file" id="schoolLogoFile" accept="image/png,image/jpeg,image/webp" style="padding:6px;" />
+            <div style="margin-top:8px; display:flex; gap:8px; flex-wrap:wrap;">
+              <button class="primary" onclick="uploadSchoolLogo()">Upload logo</button>
+              <button class="small" onclick="removeSchoolLogo()">Remove logo</button>
+            </div>
+          </div>
+        </div>
+        <p class="empty-note" style="text-align:left; padding:8px 0 0;">PNG, JPG or WEBP. It is shrunk automatically before uploading. A logo with a see-through background (PNG) looks best.</p>
+      </div>
+
+      <div style="border-top:1px solid var(--border); margin-top:22px; padding-top:18px;">
+        <p class="section-title" style="font-size:13px;">How the top of a result will look</p>
+        <div id="letterheadPreview" style="border:1px solid var(--border); border-radius:14px; padding:16px; background:#fff;"></div>
+      </div>
+    </div>
+
     <div id="tab-pins" style="display:none;">
       <p class="section-title">Result PINs</p>
       <p class="empty-note" style="text-align:left; padding:0 0 10px;">These are generated by ResultPro — hand these codes to students to check their full-term result. You can't generate new ones here; contact ResultPro for more.</p>
@@ -432,6 +478,7 @@
 
 <div class="toast" id="toast"></div>
 
+<script src="/branding.js"></script>
 <script>
   const API_BASE = window.location.origin; 
   let officer = null;
@@ -440,7 +487,10 @@
   const saved = sessionStorage.getItem('resultpro_officer');
   if (saved) {
     officer = JSON.parse(saved);
-    boot();
+    // Start only after the whole page script has loaded — some settings further down the
+    // file must exist before boot() runs, or a refresh while logged in half-loads the page.
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+    else boot();
   }
 
   function showToast(message) {
@@ -497,8 +547,112 @@
     await refreshAll();
   }
 
+  /* ---------------- SCHOOL PROFILE ---------------- */
+  function fillSchoolForm(school) {
+    if (!school) return;
+    document.getElementById('schoolName').value = school.name || '';
+    document.getElementById('schoolEmail').value = school.email || '';
+    document.getElementById('schoolPhone').value = school.phone || '';
+    document.getElementById('schoolAddress').value = school.address || '';
+    const preview = document.getElementById('logoPreview');
+    preview.innerHTML = school.logo_url
+      ? `<img src="${escapeHtml(school.logo_url)}" alt="School logo" style="max-width:100%; max-height:100%; object-fit:contain;" />`
+      : 'No logo yet';
+    document.getElementById('letterheadPreview').innerHTML = window.schoolLetterheadHTML(school);
+  }
+
+  async function loadSchoolProfile() {
+    fillSchoolForm(await window.refreshSchoolBranding());
+  }
+
+  async function saveSchoolProfile() {
+    const name = document.getElementById('schoolName').value.trim();
+    if (!name) return showToast('The school name cannot be empty.');
+    try {
+      const res = await fetch(`${API_BASE}/api/school`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name,
+          email: document.getElementById('schoolEmail').value,
+          phone: document.getElementById('schoolPhone').value,
+          address: document.getElementById('schoolAddress').value,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      fillSchoolForm(await window.refreshSchoolBranding()); // updates the header on this page straight away
+      showToast('School details saved.');
+    } catch (err) {
+      showToast(err.message || 'Could not save the school details.');
+    }
+  }
+
+  // Shrinks a logo to at most 400px on its longest side before uploading, keeping see-through areas.
+  function resizeLogo(file, maxSide = 400) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w; canvas.height = h;
+        canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+        canvas.toBlob((png) => {
+          if (!png) return reject(new Error('Could not shrink that logo.'));
+          if (png.size <= 900 * 1024) return resolve(png);
+          // A very detailed picture can still be big as a PNG — fall back to a smaller JPEG.
+          const flat = document.createElement('canvas');
+          flat.width = w; flat.height = h;
+          const ctx = flat.getContext('2d');
+          ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h); ctx.drawImage(img, 0, 0, w, h);
+          flat.toBlob((jpg) => (jpg ? resolve(jpg) : reject(new Error('Could not shrink that logo.'))), 'image/jpeg', 0.9);
+        }, 'image/png');
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Could not read that image.')); };
+      img.src = url;
+    });
+  }
+
+  async function uploadSchoolLogo() {
+    const input = document.getElementById('schoolLogoFile');
+    const file = input.files[0];
+    if (!file) return showToast('Choose a logo file first.');
+    showToast('Uploading logo…');
+    let blob = file;
+    try { blob = await resizeLogo(file); } catch (err) { /* try the original; the server will say if it's too big */ }
+    const formData = new FormData();
+    formData.append('logo', blob, 'logo.png');
+    try {
+      const res = await fetch(`${API_BASE}/api/school/logo`, { method: 'POST', body: formData });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      fillSchoolForm(await window.refreshSchoolBranding());
+      showToast('Logo updated.');
+    } catch (err) {
+      showToast(err.message || 'Could not upload the logo.');
+    } finally {
+      input.value = '';
+    }
+  }
+
+  async function removeSchoolLogo() {
+    if (!confirm('Remove the school logo?')) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/school/logo`, { method: 'DELETE' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      fillSchoolForm(await window.refreshSchoolBranding());
+      showToast('Logo removed.');
+    } catch (err) {
+      showToast(err.message || 'Could not remove the logo.');
+    }
+  }
+
   function switchTab(tab, label) {
-    ['students', 'subjects', 'teachers', 'classes', 'assignments', 'formTeachers', 'termSettings', 'fees', 'pins'].forEach(t => {
+    ['students', 'subjects', 'teachers', 'classes', 'assignments', 'formTeachers', 'termSettings', 'fees', 'pins', 'school'].forEach(t => {
       document.getElementById(`tab-${t}`).style.display = t === tab ? 'block' : 'none';
     });
     document.querySelectorAll('.tab-menu button').forEach(b => b.classList.remove('active'));
@@ -511,6 +665,7 @@
     document.getElementById('currentTabLabel').textContent = label;
     document.getElementById('tabMenu').classList.remove('open');
     if (tab === 'termSettings') loadTermSettings();
+    if (tab === 'school') loadSchoolProfile();
     if (tab === 'fees') searchFeeStatus();
     if (tab === 'pins') searchOfficePins();
   }
@@ -589,7 +744,7 @@
       list.innerHTML = students.length
         ? students.map(s => `
           <div class="list-row" id="student-row-${s.id}">
-            <span>${s.name} <span class="meta">— ${s.class}, admission no. ${s.admission_no}</span></span>
+            <span>${escapeHtml(s.name)} <span class="meta">— ${s.class}, admission no. ${s.admission_no}</span></span>
             <span>
               <button class="small" onclick="startEditStudent(${s.id})">Edit</button>
               <button class="delete-btn" onclick="deleteItem('students', ${s.id}, loadStudents)">Delete</button>
@@ -616,7 +771,9 @@
     const classOptions = cache.classes.map(c => `<option value="${c.name}" ${c.name === s.class ? 'selected' : ''}>${c.name}</option>`).join('');
     row.innerHTML = `
       <div style="display:flex; gap:6px; flex:1; flex-wrap:wrap;">
-        <input type="text" id="edit-name-${id}" value="${s.name}" onkeydown="if(event.key==='Enter') saveEditStudent(${id})" style="flex:1; min-width:120px; padding:6px 8px; font-size:12px; border:1px solid var(--border); border-radius:8px;" />
+        <input type="text" id="edit-surname-${id}" value="${escapeHtml(s.surname)}" placeholder="Surname" onkeydown="if(event.key==='Enter') saveEditStudent(${id})" style="flex:1; min-width:100px; padding:6px 8px; font-size:12px; border:1px solid var(--border); border-radius:8px;" />
+        <input type="text" id="edit-first-${id}" value="${escapeHtml(s.first_name)}" placeholder="First name" onkeydown="if(event.key==='Enter') saveEditStudent(${id})" style="flex:1; min-width:100px; padding:6px 8px; font-size:12px; border:1px solid var(--border); border-radius:8px;" />
+        <input type="text" id="edit-middle-${id}" value="${escapeHtml(s.middle_name || '')}" placeholder="Middle name" onkeydown="if(event.key==='Enter') saveEditStudent(${id})" style="flex:1; min-width:100px; padding:6px 8px; font-size:12px; border:1px solid var(--border); border-radius:8px;" />
         <input type="text" id="edit-admno-${id}" value="${s.admission_no}" onkeydown="if(event.key==='Enter') saveEditStudent(${id})" style="width:80px; padding:6px 8px; font-size:12px; border:1px solid var(--border); border-radius:8px;" />
         <select id="edit-class-${id}" style="width:auto; padding:6px 8px; font-size:12px; border:1px solid var(--border); border-radius:8px;">${classOptions}</select>
       </div>
@@ -627,15 +784,17 @@
   }
 
   async function saveEditStudent(id) {
-    const name = document.getElementById(`edit-name-${id}`).value.trim();
+    const surname = document.getElementById(`edit-surname-${id}`).value.trim();
+    const first_name = document.getElementById(`edit-first-${id}`).value.trim();
+    const middle_name = document.getElementById(`edit-middle-${id}`).value.trim();
     const admission_no = document.getElementById(`edit-admno-${id}`).value.trim();
     const className = document.getElementById(`edit-class-${id}`).value;
-    if (!name || !admission_no) return showToast('Name and admission number cannot be empty.');
+    if (!surname || !first_name || !admission_no) return showToast('Surname, first name and admission number cannot be empty.');
 
     try {
       const res = await fetch(`${API_BASE}/api/exam-office/students/${id}`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, admission_no, class: className }),
+        body: JSON.stringify({ surname, first_name, middle_name, admission_no, class: className }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
@@ -683,18 +842,22 @@
   }
 
   async function addStudent() {
-    const name = document.getElementById('newStudentName').value.trim();
+    const surname = document.getElementById('newStudentSurname').value.trim();
+    const first_name = document.getElementById('newStudentFirstName').value.trim();
+    const middle_name = document.getElementById('newStudentMiddleName').value.trim();
     const admission_no = document.getElementById('newStudentAdmissionNo').value.trim();
     const className = document.getElementById('newStudentClass').value;
-    if (!name || !admission_no || !className) return showToast('Fill in name, admission number and class.');
+    if (!surname || !first_name || !admission_no || !className) return showToast('Fill in surname, first name, admission number and class.');
     try {
       const res = await fetch(`${API_BASE}/api/exam-office/students`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, admission_no, class: className }),
+        body: JSON.stringify({ surname, first_name, middle_name, admission_no, class: className }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
-      document.getElementById('newStudentName').value = '';
+      document.getElementById('newStudentSurname').value = '';
+      document.getElementById('newStudentFirstName').value = '';
+      document.getElementById('newStudentMiddleName').value = '';
       document.getElementById('newStudentAdmissionNo').value = '';
       studentPage = 1;
       await loadStudents();

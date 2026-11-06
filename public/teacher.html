@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;700;800&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
-<title>Greenfield Secondary School — Enter Scores</title>
+<title>Enter Scores</title>
 <style>
   :root {
     --navy: #58CC02;
@@ -276,8 +276,8 @@
 <!-- LOGIN SCREEN -->
 <div class="wrap narrow" id="loginWrap">
   <div class="school-header">
-    <div class="crest">GS</div>
-    <h1>Greenfield Secondary School</h1>
+    <div class="crest" data-school-crest></div>
+    <h1 data-school-name></h1>
     <p>Teacher login</p>
   </div>
   <div class="card">
@@ -297,8 +297,8 @@
 <div class="wrap" id="appWrap" style="display:none;">
 
   <div class="school-header">
-    <div class="crest">GS</div>
-    <h1>Greenfield Secondary School</h1>
+    <div class="crest" data-school-crest></div>
+    <h1 data-school-name></h1>
     <p>Teacher score entry</p>
   </div>
 
@@ -364,6 +364,7 @@
 
 <div class="toast" id="toast"></div>
 
+<script src="/branding.js"></script>
 <script>
   const API_BASE = window.location.origin; // always same-origin — this server serves both the pages and the API
   let mode = 'midterm'; // 'midterm' | 'fullterm'
@@ -376,7 +377,10 @@
   const saved = sessionStorage.getItem('resultpro_teacher');
   if (saved) {
     teacher = JSON.parse(saved);
-    boot();
+    // Start only after the whole page script has loaded — some settings further down the
+    // file must exist before boot() runs, or a refresh while logged in half-loads the page.
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+    else boot();
   }
 
   function showToast(message) {

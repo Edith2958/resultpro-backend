@@ -276,15 +276,30 @@ router.get('/students', async (req, res) => {
   }
 });
 
+// ---- Student names: surname + first name (required), middle name (optional) ----
+const NAME_MAX = 100;
+const tidy = (v) => (typeof v === 'string' ? v.trim().replace(/\s+/g, ' ') : '');
+// The full name shown on results and lists is always surname first: "Johnson Amaka Grace".
+const fullName = (surname, first, middle) => [surname, first, middle].filter(Boolean).join(' ');
+
 router.post('/students', async (req, res) => {
-  const { name, admission_no, class: className } = req.body;
-  if (!name || !admission_no || !className) {
-    return res.status(400).json({ error: 'name, admission_no and class are required' });
+  const surname = tidy(req.body.surname);
+  const firstName = tidy(req.body.first_name);
+  const middleName = tidy(req.body.middle_name);
+  const admissionNo = tidy(req.body.admission_no);
+  const className = req.body.class;
+
+  if (!surname || !firstName || !admissionNo || !className) {
+    return res.status(400).json({ error: 'Surname, first name, admission number and class are required' });
+  }
+  if ([surname, firstName, middleName].some((n) => n.length > NAME_MAX)) {
+    return res.status(400).json({ error: `Each name must be at most ${NAME_MAX} characters` });
   }
   try {
     const { rows } = await pool.query(
-      'INSERT INTO students (name, admission_no, class) VALUES ($1, $2, $3) RETURNING *',
-      [name.trim(), admission_no.trim(), className]
+      `INSERT INTO students (name, surname, first_name, middle_name, admission_no, class)
+       VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+      [fullName(surname, firstName, middleName), surname, firstName, middleName || null, admissionNo, className]
     );
     res.json({ student: rows[0] });
   } catch (err) {
@@ -306,23 +321,40 @@ router.delete('/students/:id', async (req, res) => {
 
 /**
  * PUT /api/exam-office/students/:id
- * Edit a student's name, admission number, or class without deleting/re-adding them.
- * body: { name, admission_no, class } — send only the fields you want to change.
+ * Edit a student's names, admission number, or class without deleting/re-adding them.
+ * body: { surname, first_name, middle_name, admission_no, class } — send only what is changing.
+ * Sending middle_name as '' clears it. Surname and first name can't be emptied.
  */
 router.put('/students/:id', async (req, res) => {
-  const { name, admission_no, class: className } = req.body;
-  if (!name && !admission_no && !className) {
-    return res.status(400).json({ error: 'Provide at least one of name, admission_no or class to update' });
+  const has = (key) => Object.prototype.hasOwnProperty.call(req.body, key);
+  const surname = has('surname') ? tidy(req.body.surname) : null;
+  const firstName = has('first_name') ? tidy(req.body.first_name) : null;
+  const middleName = has('middle_name') ? tidy(req.body.middle_name) : null;
+  const admissionNo = has('admission_no') ? tidy(req.body.admission_no) : null;
+  const className = req.body.class || null;
+
+  if (has('surname') && !surname) return res.status(400).json({ error: 'Surname cannot be empty' });
+  if (has('first_name') && !firstName) return res.status(400).json({ error: 'First name cannot be empty' });
+  if (has('admission_no') && !admissionNo) return res.status(400).json({ error: 'Admission number cannot be empty' });
+  if (![surname, firstName, middleName, admissionNo, className].some((v) => v !== null)) {
+    return res.status(400).json({ error: 'Nothing to update' });
   }
+  if ([surname, firstName, middleName].some((n) => n && n.length > NAME_MAX)) {
+    return res.status(400).json({ error: `Each name must be at most ${NAME_MAX} characters` });
+  }
+
   try {
+    // The full "name" is rebuilt by the database from the three parts, so it can't drift out of step.
     const { rows } = await pool.query(
       `UPDATE students SET
-         name = COALESCE($1, name),
-         admission_no = COALESCE($2, admission_no),
-         class = COALESCE($3, class)
-       WHERE id = $4
+         surname      = COALESCE($1, surname),
+         first_name   = COALESCE($2, first_name),
+         middle_name  = CASE WHEN $3::boolean THEN NULLIF($4, '') ELSE middle_name END,
+         admission_no = COALESCE($5, admission_no),
+         class        = COALESCE($6, class)
+       WHERE id = $7
        RETURNING *`,
-      [name?.trim() || null, admission_no?.trim() || null, className || null, req.params.id]
+      [surname, firstName, has('middle_name'), middleName, admissionNo, className, req.params.id]
     );
     if (rows.length === 0) return res.status(404).json({ error: 'Student not found' });
     res.json({ student: rows[0] });
@@ -335,7 +367,7 @@ router.put('/students/:id', async (req, res) => {
 
 /**
  * POST /api/exam-office/students/bulk-import
- * Upload an Excel (.xlsx) or CSV file with columns Name, Admission No, Class.
+ * Upload an Excel (.xlsx) or CSV file with columns Surname, First Name, Middle Name (optional), Admission No, Class.
  * Each row is inserted independently, so one bad row doesn't block the rest —
  * the response reports exactly which rows succeeded, skipped, or failed and why.
  */
@@ -367,24 +399,46 @@ router.post('/students/bulk-import', upload.single('file'), async (req, res) => 
     return '';
   }
 
+  // The file must have the new name columns. A single "Name" column is refused on purpose:
+  // guessing which word is the surname would put students in with the wrong surname,
+  // and they could not log in.
+  const headers = Object.keys(rows[0]).map(normalize);
+  const SURNAME_COLS = ['surname', 'lastname', 'familyname'];
+  const FIRST_COLS = ['firstname', 'givenname'];
+  const MIDDLE_COLS = ['middlename', 'othernames', 'othername'];
+  const hasCol = (cols) => headers.some((h) => cols.includes(h));
+  if (!hasCol(SURNAME_COLS) || !hasCol(FIRST_COLS)) {
+    return res.status(400).json({
+      error: 'The file needs these columns: Surname, First Name, Middle Name (optional), Admission No, Class. ' +
+             'A single "Name" column is no longer accepted.',
+    });
+  }
+
   const results = { inserted: 0, skipped: [] };
 
   for (let i = 0; i < rows.length; i++) {
     const rowNum = i + 2; // +2 accounts for the header row and 1-based row numbering, matches what they'd see in Excel
     const row = rows[i];
-    const name = extractField(row, ['name', 'studentname', 'fullname']);
-    const admissionNo = extractField(row, ['admissionno', 'admno', 'admissionnumber']);
+    const surname = tidy(extractField(row, SURNAME_COLS));
+    const firstName = tidy(extractField(row, FIRST_COLS));
+    const middleName = tidy(extractField(row, MIDDLE_COLS));
+    const admissionNo = tidy(extractField(row, ['admissionno', 'admno', 'admissionnumber']));
     const className = extractField(row, ['class']);
 
-    if (!name || !admissionNo || !className) {
-      results.skipped.push({ row: rowNum, reason: 'Missing name, admission number, or class' });
+    if (!surname || !firstName || !admissionNo || !className) {
+      results.skipped.push({ row: rowNum, reason: 'Missing surname, first name, admission number, or class' });
+      continue;
+    }
+    if ([surname, firstName, middleName].some((n) => n.length > NAME_MAX)) {
+      results.skipped.push({ row: rowNum, reason: `A name is longer than ${NAME_MAX} characters` });
       continue;
     }
 
     try {
       await pool.query(
-        'INSERT INTO students (name, admission_no, class) VALUES ($1, $2, $3)',
-        [name, admissionNo, className]
+        `INSERT INTO students (name, surname, first_name, middle_name, admission_no, class)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [fullName(surname, firstName, middleName), surname, firstName, middleName || null, admissionNo, className]
       );
       results.inserted++;
     } catch (err) {
