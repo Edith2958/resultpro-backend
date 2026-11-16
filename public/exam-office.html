@@ -250,12 +250,14 @@
         <button onclick="switchTab('fees', 'Fees')">💳 Fees</button>
         <button onclick="switchTab('pins', 'PINs')">🔑 PINs</button>
         <button onclick="switchTab('school', 'School profile')">🏫 School profile</button>
+        <button onclick="switchTab('academic', 'Term & session')">📅 Term &amp; session</button>
       </div>
     </div>
 
     <!-- STUDENTS -->
     <div id="tab-students">
       <p class="section-title">Students</p>
+      <p class="empty-note" style="text-align:left; padding:0 0 10px;">New students are placed in <strong data-current-academic></strong> automatically.</p>
       <div class="add-form cols-4" style="border-bottom:none; padding-bottom:0; margin-bottom:8px;">
         <div><label>Surname</label><input type="text" id="newStudentSurname" placeholder="e.g. Johnson" maxlength="100" /></div>
         <div><label>First name</label><input type="text" id="newStudentFirstName" placeholder="e.g. Amaka" maxlength="100" /></div>
@@ -416,6 +418,29 @@
 
     <!-- PINS (read-only) -->
     <!-- SCHOOL PROFILE -->
+    <!-- TERM & SESSION -->
+    <div id="tab-academic" style="display:none;">
+      <p class="section-title">Current term &amp; session</p>
+      <p class="empty-note" style="text-align:left; padding:0 0 12px;">The teacher, form teacher and student pages open on this term and session. Every student you add is placed in it automatically.</p>
+
+      <div style="background:var(--cream); border-radius:14px; padding:14px; margin-bottom:16px;">
+        <p style="font-size:11px; text-transform:uppercase; letter-spacing:.4px; color:var(--text-soft); margin:0;">Right now</p>
+        <p id="academicNow" style="font-size:20px; font-weight:800; margin:3px 0 0;">…</p>
+      </div>
+
+      <div class="add-form">
+        <div><label for="academicTerm">Term</label>
+          <select id="academicTerm"><option>First Term</option><option>Second Term</option><option>Third Term</option></select>
+        </div>
+        <div><label for="academicSession">Session</label><input type="text" id="academicSession" placeholder="e.g. 2025/2026" maxlength="12" /></div>
+        <button class="primary" onclick="saveAcademic()">Save</button>
+      </div>
+      <p class="empty-note" style="text-align:left; padding:0;">Changing the <strong>term</strong> only changes what the pages open on. Changing the <strong>session</strong> also means students you add from then on go into the new session. It does not move existing students up a class.</p>
+
+      <p class="section-title" style="font-size:13px; margin-top:20px;">Sessions in the system</p>
+      <div id="academicSessionsList"></div>
+    </div>
+
     <div id="tab-school" style="display:none;">
       <p class="section-title">School profile</p>
       <p class="empty-note" style="text-align:left; padding:0 0 12px;">The name and logo show on every page. The name, address, phone and email also appear at the top of each printed mid-term and full-term result.</p>
@@ -544,6 +569,8 @@
     document.getElementById('loginWrap').style.display = 'none';
     document.getElementById('appWrap').style.display = 'block';
     document.getElementById('whoAmI').textContent = `Logged in as ${officer.name}`;
+    await window.academicReady;
+    applyAcademicDefaults();
     await refreshAll();
   }
 
@@ -651,8 +678,60 @@
     }
   }
 
+  /* ---------------- CURRENT TERM & SESSION ---------------- */
+  // Deadlines and Fees open on the current term and session too (the exam office can still change them there).
+  function applyAcademicDefaults() {
+    const a = window.ACADEMIC;
+    if (!a) return;
+    document.getElementById('tsTerm').value = a.current_term;
+    document.getElementById('tsSession').value = a.current_session;
+    document.getElementById('feeTerm').value = a.current_term;
+    document.getElementById('feeSession').value = a.current_session;
+  }
+
+  function fillAcademicTab(a) {
+    if (!a) return;
+    document.getElementById('academicNow').textContent = `${a.current_term} · ${a.current_session}`;
+    document.getElementById('academicTerm').value = a.current_term;
+    document.getElementById('academicSession').value = a.current_session;
+    document.getElementById('academicSessionsList').innerHTML = (a.sessions || []).map((x) => `
+      <div class="list-row"><span>${escapeHtml(x)}</span>${x === a.current_session ? '<span class="meta">current</span>' : ''}</div>`).join('');
+  }
+
+  async function loadAcademicTab() {
+    fillAcademicTab(await window.refreshAcademic());
+  }
+
+  async function saveAcademic() {
+    const term = document.getElementById('academicTerm').value;
+    const session = document.getElementById('academicSession').value.trim();
+    if (!session) return showToast('Enter the session, for example 2025/2026.');
+
+    const now = window.ACADEMIC;
+    const cleaned = session.replace(/\s+/g, '').replace('-', '/');
+    let message = `Set the current term to ${term}, ${cleaned}?\n\nTeachers, form teachers and students will open on this term.`;
+    if (now && cleaned !== now.current_session) {
+      message += '\n\nYou are changing the SESSION. Students you add from now on go into the new session. Existing students are not moved up a class.';
+    }
+    if (!confirm(message)) return;
+
+    try {
+      const res = await fetch(`${API_BASE}/api/academic`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ term, session }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      fillAcademicTab(await window.refreshAcademic());
+      applyAcademicDefaults();
+      showToast(`Current term set to ${data.current_term}, ${data.current_session}.`);
+    } catch (err) {
+      showToast(err.message || 'Could not save the term and session.');
+    }
+  }
+
   function switchTab(tab, label) {
-    ['students', 'subjects', 'teachers', 'classes', 'assignments', 'formTeachers', 'termSettings', 'fees', 'pins', 'school'].forEach(t => {
+    ['students', 'subjects', 'teachers', 'classes', 'assignments', 'formTeachers', 'termSettings', 'fees', 'pins', 'school', 'academic'].forEach(t => {
       document.getElementById(`tab-${t}`).style.display = t === tab ? 'block' : 'none';
     });
     document.querySelectorAll('.tab-menu button').forEach(b => b.classList.remove('active'));
@@ -666,6 +745,7 @@
     document.getElementById('tabMenu').classList.remove('open');
     if (tab === 'termSettings') loadTermSettings();
     if (tab === 'school') loadSchoolProfile();
+    if (tab === 'academic') loadAcademicTab();
     if (tab === 'fees') searchFeeStatus();
     if (tab === 'pins') searchOfficePins();
   }

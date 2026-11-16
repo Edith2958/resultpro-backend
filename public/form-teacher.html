@@ -272,6 +272,8 @@
       </div>
     </div>
 
+    <p style="font-size:12px; color:var(--text-soft); margin:10px 0 0;">Current term: <strong data-current-academic></strong></p>
+
     <div class="load-btn-row" style="display:flex; gap:8px; flex-wrap:wrap;">
       <button class="primary" onclick="loadRoster()">Load my class</button>
       <button class="ghost" onclick="loadBroadsheet()">View broadsheet</button>
@@ -392,6 +394,13 @@
     document.getElementById('loginWrap').style.display = 'none';
     document.getElementById('appWrap').style.display = 'block';
     document.getElementById('whoAmI').textContent = `Logged in as ${teacher.name}`;
+
+    // Open on the term and session the exam office has set.
+    const acad = await window.academicReady;
+    if (acad) {
+      document.getElementById('termSelect').value = acad.current_term;
+      document.getElementById('sessionInput').value = acad.current_session;
+    }
 
     try {
       const res = await fetch(`${API_BASE}/api/form-teacher/my-class?teacher_id=${teacher.id}`);
@@ -704,6 +713,16 @@
   async function saveAll() {
     const term = document.getElementById('termSelect').value;
     const session = document.getElementById('sessionInput').value.trim();
+
+    // Attendance and comments almost always belong to the current term. Saving to another is allowed,
+    // but only after they confirm it.
+    const acad = window.ACADEMIC;
+    if (acad && (term !== acad.current_term || session !== acad.current_session)) {
+      const goOn = confirm(
+        `You are saving for ${term}, ${session}.\n\nThe current term is ${acad.current_term}, ${acad.current_session}.\n\nSave to ${term}, ${session} anyway?`
+      );
+      if (!goOn) return;
+    }
 
     const records = currentRoster.map((s, i) => ({
       student_id: s.student_id,

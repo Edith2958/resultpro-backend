@@ -282,6 +282,22 @@ const tidy = (v) => (typeof v === 'string' ? v.trim().replace(/\s+/g, ' ') : '')
 // The full name shown on results and lists is always surname first: "Johnson Amaka Grace".
 const fullName = (surname, first, middle) => [surname, first, middle].filter(Boolean).join(' ');
 
+// What the school is working on right now — set on the exam office's "Term & session" tab.
+async function getCurrentAcademic(db) {
+  const { rows } = await db.query('SELECT current_term, current_session FROM academic_settings WHERE id = 1');
+  return rows[0] || { current_term: 'First Term', current_session: '2025/2026' };
+}
+
+// Places a student in a class for a session. If they are already placed in that session
+// (for example the class is being corrected), the class is updated instead.
+async function enrollStudent(db, studentId, session, className, term) {
+  await db.query(
+    `INSERT INTO enrollments (student_id, session, class, joined_term) VALUES ($1, $2, $3, $4)
+     ON CONFLICT (student_id, session) DO UPDATE SET class = EXCLUDED.class`,
+    [studentId, session, className, term]
+  );
+}
+
 router.post('/students', async (req, res) => {
   const surname = tidy(req.body.surname);
   const firstName = tidy(req.body.first_name);
@@ -295,17 +311,26 @@ router.post('/students', async (req, res) => {
   if ([surname, firstName, middleName].some((n) => n.length > NAME_MAX)) {
     return res.status(400).json({ error: `Each name must be at most ${NAME_MAX} characters` });
   }
+  // The student and their place in the current session are saved together, or not at all.
+  const client = await pool.connect();
   try {
-    const { rows } = await pool.query(
+    await client.query('BEGIN');
+    const acad = await getCurrentAcademic(client);
+    const { rows } = await client.query(
       `INSERT INTO students (name, surname, first_name, middle_name, admission_no, class)
        VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
       [fullName(surname, firstName, middleName), surname, firstName, middleName || null, admissionNo, className]
     );
-    res.json({ student: rows[0] });
+    await enrollStudent(client, rows[0].id, acad.current_session, className, acad.current_term);
+    await client.query('COMMIT');
+    res.json({ student: rows[0], enrolled: { term: acad.current_term, session: acad.current_session } });
   } catch (err) {
+    await client.query('ROLLBACK');
     if (err.code === '23505') return res.status(400).json({ error: 'A student with that admission number already exists' });
     console.error(err);
     res.status(500).json({ error: 'Failed to add student' });
+  } finally {
+    client.release();
   }
 });
 
@@ -343,9 +368,11 @@ router.put('/students/:id', async (req, res) => {
     return res.status(400).json({ error: `Each name must be at most ${NAME_MAX} characters` });
   }
 
+  const client = await pool.connect();
   try {
+    await client.query('BEGIN');
     // The full "name" is rebuilt by the database from the three parts, so it can't drift out of step.
-    const { rows } = await pool.query(
+    const { rows } = await client.query(
       `UPDATE students SET
          surname      = COALESCE($1, surname),
          first_name   = COALESCE($2, first_name),
@@ -356,12 +383,24 @@ router.put('/students/:id', async (req, res) => {
        RETURNING *`,
       [surname, firstName, has('middle_name'), middleName, admissionNo, className, req.params.id]
     );
-    if (rows.length === 0) return res.status(404).json({ error: 'Student not found' });
+    if (rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Student not found' });
+    }
+    // Moving a student to another class changes where they sit in the current session too.
+    if (className) {
+      const acad = await getCurrentAcademic(client);
+      await enrollStudent(client, rows[0].id, acad.current_session, className, acad.current_term);
+    }
+    await client.query('COMMIT');
     res.json({ student: rows[0] });
   } catch (err) {
+    await client.query('ROLLBACK');
     if (err.code === '23505') return res.status(400).json({ error: 'A student with that admission number already exists' });
     console.error(err);
     res.status(500).json({ error: 'Failed to update student' });
+  } finally {
+    client.release();
   }
 });
 
@@ -415,6 +454,10 @@ router.post('/students/bulk-import', upload.single('file'), async (req, res) => 
   }
 
   const results = { inserted: 0, skipped: [] };
+  const client = await pool.connect();
+  try {
+  const acad = await getCurrentAcademic(client);
+  results.enrolled = { term: acad.current_term, session: acad.current_session };
 
   for (let i = 0; i < rows.length; i++) {
     const rowNum = i + 2; // +2 accounts for the header row and 1-based row numbering, matches what they'd see in Excel
@@ -434,14 +477,19 @@ router.post('/students/bulk-import', upload.single('file'), async (req, res) => 
       continue;
     }
 
+    // Each row is its own all-or-nothing save, so one bad row never blocks the rest.
     try {
-      await pool.query(
+      await client.query('BEGIN');
+      const inserted = await client.query(
         `INSERT INTO students (name, surname, first_name, middle_name, admission_no, class)
-         VALUES ($1, $2, $3, $4, $5, $6)`,
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
         [fullName(surname, firstName, middleName), surname, firstName, middleName || null, admissionNo, className]
       );
+      await enrollStudent(client, inserted.rows[0].id, acad.current_session, className, acad.current_term);
+      await client.query('COMMIT');
       results.inserted++;
     } catch (err) {
+      await client.query('ROLLBACK');
       if (err.code === '23505') {
         results.skipped.push({ row: rowNum, reason: `Admission number "${admissionNo}" already exists` });
       } else {
@@ -451,6 +499,9 @@ router.post('/students/bulk-import', upload.single('file'), async (req, res) => 
   }
 
   res.json(results);
+  } finally {
+    client.release();
+  }
 });
 
 /* ---------------------------- SUBJECTS ---------------------------- */

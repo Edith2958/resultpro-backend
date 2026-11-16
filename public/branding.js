@@ -65,6 +65,22 @@
   };
   window.schoolReady = window.refreshSchoolBranding();
 
+  // The current term and session, set by the exam office. Any element marked data-current-academic
+  // is filled with e.g. "First Term · 2025/2026". Pages use window.ACADEMIC to pre-select their boxes.
+  window.refreshAcademic = function () {
+    return fetch('/api/academic')
+      .then(function (r) { return r.json(); })
+      .then(function (a) {
+        window.ACADEMIC = a;
+        document.querySelectorAll('[data-current-academic]').forEach(function (el) {
+          el.textContent = a.current_term + ' \u00B7 ' + a.current_session;
+        });
+        return a;
+      })
+      .catch(function () { return window.ACADEMIC || null; });
+  };
+  window.academicReady = window.refreshAcademic();
+
   // The block at the top of a printed result: logo, school name, address, phone and email.
   window.schoolLetterheadHTML = function (school) {
     var s = school || window.SCHOOL;

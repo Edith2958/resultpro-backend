@@ -328,9 +328,11 @@
       </div>
       <div>
         <label for="sessionInput">Session</label>
-        <input type="text" id="sessionInput" placeholder="2025/2026" value="2025/2026" onchange="checkReleaseCountdown()" oninput="checkReleaseCountdown()" />
+        <select id="sessionInput" onchange="checkReleaseCountdown()"><option value="2025/2026">2025/2026</option></select>
       </div>
     </div>
+
+    <p style="font-size:11px; color:var(--text-soft); margin:-4px 0 12px;">Current: <strong data-current-academic></strong>. Pick a different term or session to see an earlier result.</p>
 
     <p id="releaseCountdown" style="font-family:'Nunito',Arial,sans-serif; font-size:12px; color:var(--warn); margin:0 0 14px; display:none; font-weight:700;"></p>
 
@@ -424,6 +426,18 @@
     checkReleaseCountdown();
   }
   togglePinField(); // set correct initial state on page load
+
+  // Open on the term and session the exam office has set. Students can still pick an earlier one.
+  (async function useCurrentAcademic() {
+    const a = await window.academicReady;
+    if (!a) return;
+    const sessionSelect = document.getElementById('sessionInput');
+    sessionSelect.innerHTML = a.sessions
+      .map((x) => `<option value="${x}">${x}${x === a.current_session ? ' (current)' : ''}</option>`).join('');
+    sessionSelect.value = a.current_session;
+    document.getElementById('termSelect').value = a.current_term;
+    checkReleaseCountdown();
+  })();
 
   async function checkReleaseCountdown() {
     clearInterval(releaseCountdownInterval);

@@ -332,6 +332,8 @@
       </div>
     </div>
 
+    <p style="font-size:12px; color:var(--text-soft); margin:10px 0 0;">Current term: <strong data-current-academic></strong></p>
+
     <div class="load-btn-row">
       <button class="primary" onclick="loadRoster()">Load class</button>
     </div>
@@ -437,6 +439,13 @@
     document.getElementById('loginWrap').style.display = 'none';
     document.getElementById('appWrap').style.display = 'block';
     document.getElementById('whoAmI').textContent = `Logged in as ${teacher.name}`;
+
+    // Open on the term and session the exam office has set.
+    const acad = await window.academicReady;
+    if (acad) {
+      document.getElementById('termSelect').value = acad.current_term;
+      document.getElementById('sessionInput').value = acad.current_session;
+    }
 
     try {
       const res = await fetch(`${API_BASE}/api/teacher/my-subjects?teacher_id=${teacher.id}`);
@@ -679,6 +688,16 @@
 
   async function saveScores(status) {
     const { className, subjectId, term, session } = getFilters();
+
+    // A gentle guard: scores almost always belong to the current term. Saving to another one is allowed
+    // (for example a late teacher finishing last term), but only after they confirm it.
+    const acad = window.ACADEMIC;
+    if (acad && (term !== acad.current_term || session !== acad.current_session)) {
+      const goOn = confirm(
+        `You are saving scores for ${term}, ${session}.\n\nThe current term is ${acad.current_term}, ${acad.current_session}.\n\nSave to ${term}, ${session} anyway?`
+      );
+      if (!goOn) return;
+    }
     const endpoint = mode === 'midterm' ? 'midterm-scores' : 'fullterm-scores';
 
     const scores = mode === 'midterm'

@@ -10,6 +10,7 @@ const examOfficeRoutes = require('./routes/exam-office');
 const termSettingsRoutes = require('./routes/term-settings');
 const developerRoutes = require('./routes/developer');
 const schoolRoutes = require('./routes/school');
+const academicRoutes = require('./routes/academic');
 
 const app = express();
 app.use(cors());
@@ -23,6 +24,7 @@ app.use('/api/exam-office', examOfficeRoutes);
 app.use('/api/term-settings', termSettingsRoutes);
 app.use('/api/developer', developerRoutes);
 app.use('/api/school', schoolRoutes);
+app.use('/api/academic', academicRoutes);
 
 // The homepage is now the landing page (role picker), not the raw API message.
 // Every individual page (index.html, teacher.html, etc.) is still reachable directly by name.
