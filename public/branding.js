@@ -87,12 +87,12 @@
     if (!s) return '';
     var contact = [s.address, s.phone ? 'Tel: ' + s.phone : '', s.email]
       .filter(Boolean).map(escapeHtml).join(' &middot; ');
-    return '<div class="school-letterhead" style="text-align:center; padding-bottom:10px; margin-bottom:14px; border-bottom:2px solid #E5E5E5;">' +
+    return '<div class="school-letterhead" style="text-align:center; padding-bottom:10px; margin-bottom:14px; border-bottom:2px solid var(--border, #E5E5E5);">' +
       (s.logo_url
-        ? '<img src="' + escapeHtml(s.logo_url) + '" alt="" style="height:60px; max-width:220px; object-fit:contain; display:block; margin:0 auto 6px;">'
+        ? '<img class="school-logo-img" src="' + escapeHtml(s.logo_url) + '" alt="" style="height:60px; max-width:220px; object-fit:contain; display:block; margin:0 auto 6px;">'
         : '') +
       '<p style="font-family:\'Baloo 2\',sans-serif; font-size:18px; font-weight:800; margin:0;">' + escapeHtml(s.name) + '</p>' +
-      (contact ? '<p style="font-size:11px; color:#777; margin:3px 0 0; line-height:1.5;">' + contact + '</p>' : '') +
+      (contact ? '<p style="font-size:11px; color:var(--text-soft, #777); margin:3px 0 0; line-height:1.5;">' + contact + '</p>' : '') +
       '</div>';
   };
 })();

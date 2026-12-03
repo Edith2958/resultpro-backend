@@ -32,6 +32,15 @@
   .note { font-size:11px; color:var(--text-soft); margin:16px 0 0; }
   .msg { font-size:14px; margin:0; }
 </style>
+<link rel="manifest" href="/manifest.webmanifest?app=home">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="ResultPro">
+<meta name="theme-color" content="#58CC02">
+<link rel="icon" type="image/png" href="/icons/icon-192.png">
+<link rel="stylesheet" href="/theme.css">
+<script src="/theme.js"></script>
 </head>
 <body>
 <div class="wrap">
@@ -43,6 +52,7 @@
   <div class="card" id="card"><p class="msg">Checking this result…</p></div>
 </div>
 
+<script src="/pwa.js"></script>
 <script src="/branding.js"></script>
 <script>
   const API_BASE = window.location.origin;

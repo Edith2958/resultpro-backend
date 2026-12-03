@@ -1,7 +1,8 @@
 const express = require('express');
 const router = express.Router();
 const pool = require('../db/pool');
-const { loginWith, hashPassword, passwordProblem } = require('../utils/passwords');
+const { hashPassword, passwordProblem } = require('../utils/passwords');
+const { staffLoginHandler, requireRole, endAllSessionsFor } = require('../utils/auth');
 const multer = require('multer');
 const XLSX = require('xlsx');
 
@@ -11,24 +12,14 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 *
 /**
  * POST /api/exam-office/login
  * Email + password, checked against the scrambled (bcrypt) password stored for that account.
+ * On success the browser is given a private login pass (see utils/auth.js). Too many wrong
+ * tries pauses logins for a while.
  * body: { email, password }
  */
-router.post('/login', async (req, res) => {
-  const { email, password } = req.body;
-  if (!email || !password) {
-    return res.status(400).json({ error: 'email and password are required' });
-  }
-  try {
-    const person = await loginWith('exam_officers', email, password);
-    if (!person) {
-      return res.status(401).json({ error: 'Incorrect email or password' });
-    }
-    res.json({ officer: person });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Login failed' });
-  }
-});
+router.post('/login', staffLoginHandler('exam_officer', 'officer'));
+
+// Everything below this line needs a valid login as 'exam_officer'.
+router.use(requireRole('exam_officer'));
 
 // Turns a foreign-key-violation error into a friendly message instead of a raw crash.
 function friendlyDeleteError(err, whatYoureDeleting) {
@@ -590,6 +581,8 @@ router.post('/teachers/:id/reset-password', async (req, res) => {
       [await hashPassword(password), req.params.id]
     );
     if (rowCount === 0) return res.status(404).json({ error: 'Teacher not found' });
+    // Anyone logged in with the old password is logged out everywhere.
+    await endAllSessionsFor('teacher', Number(req.params.id));
     res.json({ success: true });
   } catch (err) {
     console.error(err);

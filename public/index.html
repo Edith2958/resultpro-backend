@@ -284,6 +284,15 @@
     .card { border: none; padding: 0; }
   }
 </style>
+<link rel="manifest" href="/manifest.webmanifest?app=student">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="ResultPro">
+<meta name="theme-color" content="#58CC02">
+<link rel="icon" type="image/png" href="/icons/icon-192.png">
+<link rel="stylesheet" href="/theme.css">
+<script src="/theme.js"></script>
 </head>
 <body>
 <div class="wrap">
@@ -314,7 +323,7 @@
 
     <div id="pinFieldWrap">
       <label for="pinCode">Result PIN</label>
-      <input type="text" id="pinCode" placeholder="e.g. 482-193-627" style="margin-bottom:14px;" />
+      <input type="text" id="pinCode" placeholder="e.g. K7M2QX9TB4" autocapitalize="characters" autocomplete="off" spellcheck="false" oninput="this.value = this.value.toUpperCase().replace(/[^A-Z0-9]/g, '')" style="margin-bottom:14px;" />
     </div>
 
     <div class="row">
@@ -410,6 +419,7 @@
 
 </div>
 
+<script src="/pwa.js"></script>
 <script src="/branding.js"></script>
 <script>
   // Change this if your backend runs somewhere other than localhost:4000
@@ -550,6 +560,13 @@
 
       // Fee hold — different message, points the student to the accounts office
       if (resultRes.status === 403 && resultData.fee_hold) {
+        showError(resultData.error);
+        document.getElementById('loginView').style.display = 'block';
+        return;
+      }
+
+      // Session ended, or too many wrong PIN tries — say so instead of "no result found".
+      if ((resultRes.status === 401 || resultRes.status === 429) && resultData.error) {
         showError(resultData.error);
         document.getElementById('loginView').style.display = 'block';
         return;
@@ -715,6 +732,8 @@
   }
 
   function backToLogin() {
+    // Leaving this result ends the student's pass — important on a shared phone or computer.
+    fetch('/api/auth/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role: 'student' }) });
     document.getElementById('resultView').style.display = 'none';
     document.getElementById('emptyState').style.display = 'none';
     document.getElementById('loginView').style.display = 'block';

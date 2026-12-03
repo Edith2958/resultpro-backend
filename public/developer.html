@@ -51,6 +51,11 @@
   .tabs button.active { background:var(--navy); color:#fff; }
   .pager { display:flex; justify-content:space-between; align-items:center; margin-top:12px; font-size:12px; color:var(--text-soft); }
 </style>
+<meta name="theme-color" content="#58CC02">
+<link rel="icon" type="image/png" href="/icons/icon-192.png">
+<link rel="stylesheet" href="/theme.css">
+<script src="/theme.js"></script>
+<meta name="robots" content="noindex">
 </head>
 <body>
 
@@ -128,15 +133,16 @@
 
 <div class="toast" id="toast"></div>
 
+<script src="/auth.js"></script>
 <script>
   const API_BASE = window.location.origin; // always same-origin — this server serves both the pages and the API
   let admin = null;
 
-  const saved = sessionStorage.getItem('resultpro_developer');
-  if (saved) {
-    admin = JSON.parse(saved);
-    boot();
-  }
+  // Is someone already logged in on this browser? The server knows, so a refresh keeps you logged in.
+  fetch('/api/auth/me?role=developer')
+    .then((r) => r.json())
+    .then((d) => { if (d && d.user) { admin = d.user; boot(); } })
+    .catch(() => {});
 
   function showToast(message) {
     const t = document.getElementById('toast');
@@ -169,7 +175,6 @@
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Login failed');
       admin = data.admin;
-      sessionStorage.setItem('resultpro_developer', JSON.stringify(admin));
       boot();
     } catch (err) {
       errEl.textContent = err.message || 'Login failed.';
@@ -178,7 +183,7 @@
   }
 
   function logout() {
-    sessionStorage.removeItem('resultpro_developer');
+    fetch('/api/auth/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role: 'developer' }) });
     admin = null;
     document.getElementById('appWrap').style.display = 'none';
     document.getElementById('loginWrap').style.display = 'block';

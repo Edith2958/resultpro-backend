@@ -1,35 +1,31 @@
 const express = require('express');
 const router = express.Router();
 const pool = require('../db/pool');
-const { loginWith, hashPassword, passwordProblem } = require('../utils/passwords');
+const { staffLoginHandler, requireRole } = require('../utils/auth');
 const crypto = require('crypto');
 
 /**
  * POST /api/developer/login
  * Email + password, checked against the scrambled (bcrypt) password stored for that account.
+ * On success the browser is given a private login pass (see utils/auth.js). Too many wrong
+ * tries pauses logins for a while.
  * body: { email, password }
  */
-router.post('/login', async (req, res) => {
-  const { email, password } = req.body;
-  if (!email || !password) {
-    return res.status(400).json({ error: 'email and password are required' });
-  }
-  try {
-    const person = await loginWith('developer_admins', email, password);
-    if (!person) {
-      return res.status(401).json({ error: 'Incorrect email or password' });
-    }
-    res.json({ admin: person });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Login failed' });
-  }
-});
+router.post('/login', staffLoginHandler('developer', 'admin'));
 
-// Generates a random, human-typeable PIN like "482-193-627" — grouped for readability.
+// Everything below this line needs a valid login as 'developer'.
+router.use(requireRole('developer'));
+
+// PINs are 10 characters: letters and digits mixed, no dash, uppercase. The look-alike characters
+// (0 and O, 1 and I) are left out, because PINs get read off paper and typed on phones.
+const PIN_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 function generatePinCode() {
-  const digits = crypto.randomInt(0, 1000000000).toString().padStart(9, '0');
-  return `${digits.slice(0, 3)}-${digits.slice(3, 6)}-${digits.slice(6, 9)}`;
+  for (;;) {
+    let code = '';
+    for (let i = 0; i < 10; i++) code += PIN_CHARS[crypto.randomInt(PIN_CHARS.length)];
+    const letters = (code.match(/[A-Z]/g) || []).length;
+    if (letters >= 3 && letters <= 7) return code; // always a real mix, never nearly all letters or all digits
+  }
 }
 
 /**

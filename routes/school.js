@@ -3,6 +3,7 @@ const router = express.Router();
 const crypto = require('crypto');
 const multer = require('multer');
 const pool = require('../db/pool');
+const { requireRole } = require('../utils/auth');
 
 // The logo is kept in memory just long enough to save it into the database.
 const upload = multer({
@@ -48,7 +49,7 @@ router.get('/', async (req, res) => {
  * Exam office edits the school name, email, address and phone.
  * body: { name, email, address, phone }
  */
-router.put('/', async (req, res) => {
+router.put('/', requireRole('exam_officer'), async (req, res) => {
   const clean = (v) => (typeof v === 'string' ? v.trim() : '');
   const name = clean(req.body.name).replace(/\s+/g, ' ');
   const email = clean(req.body.email);
@@ -85,6 +86,7 @@ router.put('/', async (req, res) => {
  */
 router.post(
   '/logo',
+  requireRole('exam_officer'),
   (req, res, next) => {
     upload.single('logo')(req, res, (err) => {
       if (err) {
@@ -120,7 +122,7 @@ router.post(
  * DELETE /api/school/logo
  * Removes the logo; the pages go back to showing the school's initials.
  */
-router.delete('/logo', async (req, res) => {
+router.delete('/logo', requireRole('exam_officer'), async (req, res) => {
   try {
     await pool.query('DELETE FROM school_logo WHERE id = 1');
     res.json({ school: await loadSchool() });

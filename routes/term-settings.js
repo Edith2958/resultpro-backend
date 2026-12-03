@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const pool = require('../db/pool');
+const { requireRole } = require('../utils/auth');
 
 /**
  * GET /api/term-settings?term=First Term&session=2025/2026
@@ -30,7 +31,7 @@ router.get('/', async (req, res) => {
  * body: { term, session, teacher_deadline, result_release_at }
  * Either date can be null to clear it. Upserts — one row per term+session.
  */
-router.post('/', async (req, res) => {
+router.post('/', requireRole('exam_officer'), async (req, res) => {
   const { term, session, teacher_deadline, result_release_at } = req.body;
   if (!term || !session) {
     return res.status(400).json({ error: 'term and session are required' });

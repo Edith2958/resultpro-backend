@@ -219,6 +219,15 @@
     .result-slip-page:last-child { page-break-after: auto; }
   }
 </style>
+<link rel="manifest" href="/manifest.webmanifest?app=form-teacher">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="ResultPro">
+<meta name="theme-color" content="#58CC02">
+<link rel="icon" type="image/png" href="/icons/icon-192.png">
+<link rel="stylesheet" href="/theme.css">
+<script src="/theme.js"></script>
 </head>
 <body>
 
@@ -320,6 +329,8 @@
 
 <div class="toast" id="toast"></div>
 
+<script src="/auth.js"></script>
+<script src="/pwa.js"></script>
 <script src="/branding.js"></script>
 <script>
   const API_BASE = window.location.origin; // always same-origin — this server serves both the pages and the API
@@ -327,14 +338,11 @@
   let myClass = null;
   let currentRoster = [];
 
-  const saved = sessionStorage.getItem('resultpro_teacher');
-  if (saved) {
-    teacher = JSON.parse(saved);
-    // Start only after the whole page script has loaded — some settings further down the
-    // file must exist before boot() runs, or a refresh while logged in half-loads the page.
-    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
-    else boot();
-  }
+  // Is someone already logged in on this browser? The server knows, so a refresh keeps you logged in.
+  fetch('/api/auth/me?role=teacher')
+    .then((r) => r.json())
+    .then((d) => { if (d && d.user) { teacher = d.user; boot(); } })
+    .catch(() => {});
 
   function showToast(message) {
     const t = document.getElementById('toast');
@@ -375,7 +383,6 @@
       if (!res.ok) throw new Error(data.error || 'Login failed');
 
       teacher = data.teacher;
-      sessionStorage.setItem('resultpro_teacher', JSON.stringify(teacher));
       boot();
     } catch (err) {
       errEl.textContent = err.message || 'Login failed.';
@@ -384,16 +391,38 @@
   }
 
   function logout() {
-    sessionStorage.removeItem('resultpro_teacher');
+    fetch('/api/auth/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role: 'teacher' }) });
     teacher = null;
     document.getElementById('appWrap').style.display = 'none';
     document.getElementById('loginWrap').style.display = 'block';
   }
 
+  // "Good morning, Mrs. Adeyemi 👋" — changes with the time of day on this device.
+  function greetingFor(name) {
+    const hour = new Date().getHours();
+    const part = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+    return `${part}, ${name} 👋`;
+  }
+
+  function showGreeting(subtitle) {
+    const el = document.getElementById('whoAmI');
+    el.textContent = '';
+    const name = document.createElement('strong');
+    name.style.cssText = 'font-size:15px; color:var(--text);';
+    name.textContent = greetingFor(teacher.name);
+    el.appendChild(name);
+    if (subtitle) {
+      const line = document.createElement('div');
+      line.style.cssText = 'font-size:12px; margin-top:2px;';
+      line.textContent = subtitle;
+      el.appendChild(line);
+    }
+  }
+
   async function boot() {
     document.getElementById('loginWrap').style.display = 'none';
     document.getElementById('appWrap').style.display = 'block';
-    document.getElementById('whoAmI').textContent = `Logged in as ${teacher.name}`;
+    showGreeting();
 
     // Open on the term and session the exam office has set.
     const acad = await window.academicReady;
@@ -406,6 +435,7 @@
       const res = await fetch(`${API_BASE}/api/form-teacher/my-class?teacher_id=${teacher.id}`);
       const data = await res.json();
       myClass = data.class;
+      showGreeting(myClass ? `Form teacher of ${myClass}` : 'You are not set up as a form teacher yet. Ask the exam office.');
       if (!myClass) {
         document.getElementById('emptyNote').style.display = 'block';
       }

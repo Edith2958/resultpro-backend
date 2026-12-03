@@ -1,0 +1,31 @@
+/* Dark mode. Every page already draws its colours from variables, so dark mode just swaps the
+   variables. It applies on screen only — printed results are always light. */
+@media screen {
+  html[data-theme="dark"] {
+    --navy: #58CC02; --navy-light: #3C8F02; --gold: #FFC800;
+    --cream: #131F24; --card: #1E2B33; --border: #34444D;
+    --text: #E6EDF1; --text-soft: #9AAAB4;
+    --pass: #8BE04E; --pass-bg: #24401A;
+    --fail: #FF8A8A; --fail-bg: #432326;
+    --warn: #FFC84A; --warn-bg: #43361A;
+    color-scheme: dark;
+  }
+  /* A logo with dark lettering would vanish on a dark page, so logos sit on a white plate. */
+  html[data-theme="dark"] .has-logo,
+  html[data-theme="dark"] .school-logo-img {
+    background: #fff !important; padding: 4px 8px; border-radius: 10px !important; box-sizing: content-box;
+  }
+  html[data-theme="dark"] img { filter: none; }
+}
+
+/* The light/dark switch */
+.theme-toggle {
+  position: fixed; top: 10px; right: 10px; z-index: 50;
+  width: 38px; height: 38px; border-radius: 50%;
+  border: 2px solid var(--border, #E5E5E5); background: var(--card, #fff); color: var(--text, #3C3C3C);
+  font-size: 17px; line-height: 1; cursor: pointer; padding: 0;
+  display: flex; align-items: center; justify-content: center;
+  box-shadow: 0 2px 0 var(--border, #E5E5E5);
+}
+.theme-toggle:active { transform: translateY(1px); box-shadow: none; }
+@media print { .theme-toggle, .install-chip, .ios-hint { display: none !important; } }

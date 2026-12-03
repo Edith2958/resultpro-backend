@@ -15,10 +15,15 @@ const [table, email, newPassword] = process.argv.slice(2);
   const problem = passwordProblem(newPassword);
   if (problem) { console.error('ERROR: ' + problem); process.exit(1); }
 
-  const { rowCount } = await pool.query(
-    `UPDATE ${table} SET password_hash = $1 WHERE lower(email) = lower($2)`,
+  const { rowCount, rows } = await pool.query(
+    `UPDATE ${table} SET password_hash = $1 WHERE lower(email) = lower($2) RETURNING id`,
     [await hashPassword(newPassword), email.trim()]
   );
+  // Anyone logged in with the old password is logged out everywhere.
+  const ROLE_OF = { teachers: 'teacher', exam_officers: 'exam_officer', developer_admins: 'developer' };
+  if (rows.length > 0) {
+    await pool.query('DELETE FROM auth_sessions WHERE role = $1 AND user_id = ANY($2::int[])', [ROLE_OF[table], rows.map((r) => r.id)]);
+  }
   console.log(rowCount === 0 ? `ERROR: no account with the email ${email} in ${table}` : `DONE: password changed for ${email}`);
   await pool.end();
   if (rowCount === 0) process.exit(1);

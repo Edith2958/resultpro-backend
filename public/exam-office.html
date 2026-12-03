@@ -129,7 +129,7 @@
     background: var(--cream); color: var(--text); font-family: inherit;
     transition: outline 0.1s, border-color 0.1s;
   }
-  input:focus, select:focus { outline: none; border-color: var(--navy); background: #fff; }
+  input:focus, select:focus { outline: none; border-color: var(--navy); background: var(--card); }
 
   .add-form {
     display: grid;
@@ -200,6 +200,15 @@
   .empty-note { text-align: center; color: var(--text-soft); font-size: 13px; padding: 16px 0; }
   .section-title { font-size: 15px; font-weight: 800; font-family: 'Baloo 2', sans-serif; margin: 0 0 14px; }
 </style>
+<link rel="manifest" href="/manifest.webmanifest?app=exam-office">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="ResultPro">
+<meta name="theme-color" content="#58CC02">
+<link rel="icon" type="image/png" href="/icons/icon-192.png">
+<link rel="stylesheet" href="/theme.css">
+<script src="/theme.js"></script>
 </head>
 <body>
 
@@ -475,7 +484,7 @@
 
       <div style="border-top:1px solid var(--border); margin-top:22px; padding-top:18px;">
         <p class="section-title" style="font-size:13px;">How the top of a result will look</p>
-        <div id="letterheadPreview" style="border:1px solid var(--border); border-radius:14px; padding:16px; background:#fff;"></div>
+        <div id="letterheadPreview" style="border:1px solid var(--border); border-radius:14px; padding:16px; background:var(--card);"></div>
       </div>
     </div>
 
@@ -503,20 +512,19 @@
 
 <div class="toast" id="toast"></div>
 
+<script src="/auth.js"></script>
+<script src="/pwa.js"></script>
 <script src="/branding.js"></script>
 <script>
   const API_BASE = window.location.origin; 
   let officer = null;
   let cache = { subjects: [], teachers: [], classes: [] };
 
-  const saved = sessionStorage.getItem('resultpro_officer');
-  if (saved) {
-    officer = JSON.parse(saved);
-    // Start only after the whole page script has loaded — some settings further down the
-    // file must exist before boot() runs, or a refresh while logged in half-loads the page.
-    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
-    else boot();
-  }
+  // Is someone already logged in on this browser? The server knows, so a refresh keeps you logged in.
+  fetch('/api/auth/me?role=exam_officer')
+    .then((r) => r.json())
+    .then((d) => { if (d && d.user) { officer = d.user; boot(); } })
+    .catch(() => {});
 
   function showToast(message) {
     const t = document.getElementById('toast');
@@ -550,7 +558,6 @@
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Login failed');
       officer = data.officer;
-      sessionStorage.setItem('resultpro_officer', JSON.stringify(officer));
       boot();
     } catch (err) {
       errEl.textContent = err.message || 'Login failed.';
@@ -559,7 +566,7 @@
   }
 
   function logout() {
-    sessionStorage.removeItem('resultpro_officer');
+    fetch('/api/auth/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role: 'exam_officer' }) });
     officer = null;
     document.getElementById('appWrap').style.display = 'none';
     document.getElementById('loginWrap').style.display = 'block';
@@ -910,7 +917,7 @@
       let html = `<p style="font-size:12px; font-weight:700; color:var(--pass); margin:0 0 6px;">${data.inserted} student${data.inserted === 1 ? '' : 's'} added successfully.</p>`;
       if (data.skipped && data.skipped.length > 0) {
         html += `<p style="font-size:11px; color:var(--fail); margin:0 0 4px;">${data.skipped.length} row${data.skipped.length === 1 ? '' : 's'} skipped:</p>`;
-        html += `<div style="font-size:11px; color:var(--text-soft); max-height:120px; overflow-y:auto; background:#fff; padding:6px; border-radius:6px; border:1px solid var(--border);">${data.skipped.map(s => `Row ${s.row}:${s.reason}`).join('<br>')}</div>`;
+        html += `<div style="font-size:11px; color:var(--text-soft); max-height:120px; overflow-y:auto; background:var(--card); padding:6px; border-radius:6px; border:1px solid var(--border);">${data.skipped.map(s => `Row ${s.row}:${s.reason}`).join('<br>')}</div>`;
       }
       resultEl.innerHTML = html;
       fileInput.value = '';

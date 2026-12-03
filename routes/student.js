@@ -1,16 +1,18 @@
 const express = require('express');
 const router = express.Router();
 const pool = require('../db/pool');
+const { startSession, requireRole, tooMany } = require('../utils/auth');
+const { limits } = require('../utils/rateLimit');
 const { getGrade, rankByTotal, ordinal, getPrincipalComment } = require('../utils/grading');
 const { buildVerification, isValidVerifyCode } = require('../utils/verification');
 
 /**
  * POST /api/student/login
- * Simple v1 check: admission_no + surname match (no PIN yet).
- * body: { admission_no, surname }
+ * Admission number + SURNAME. On success the browser gets a short student pass, and the result pages
+ * use it to know whose result to show. Too many wrong surnames for one admission number pauses tries.
  */
 router.post('/login', async (req, res) => {
-  const { admission_no, surname } = req.body;
+  const { admission_no, surname } = req.body || {};
   if (!admission_no || !surname) {
     return res.status(400).json({ error: 'admission_no and surname are required' });
   }
@@ -22,18 +24,26 @@ router.post('/login', async (req, res) => {
     return res.status(400).json({ error: 'Please enter your surname' });
   }
 
+  const admission = String(admission_no).trim();
+  const wait = Math.max(limits.studentAdmission.blockedFor(admission), limits.studentIp.blockedFor(req.ip));
+  if (wait) return tooMany(res, wait);
+
   try {
     const { rows } = await pool.query(
       `SELECT id, name, surname, first_name, middle_name, admission_no, class, photo_url FROM students
        WHERE admission_no = $1
          AND lower(regexp_replace(trim(surname), '\\s+', ' ', 'g')) = lower($2)`,
-      [String(admission_no).trim(), typed]
+      [admission, typed]
     );
 
     if (rows.length === 0) {
+      limits.studentAdmission.fail(admission);
+      limits.studentIp.fail(req.ip);
       return res.status(404).json({ error: 'No matching student found. Check your admission number and surname.' });
     }
 
+    limits.studentAdmission.clear(admission);
+    await startSession(req, res, 'student', rows[0].id);
     res.json({ student: rows[0] });
   } catch (err) {
     console.error(err);
@@ -47,8 +57,10 @@ router.post('/login', async (req, res) => {
  * No positions/grades here — mid-term is a lighter checkpoint, not the full broadsheet.
  * Query params: student_id, term, session
  */
-router.get('/midterm-result', async (req, res) => {
-  const { student_id, term, session } = req.query;
+router.get('/midterm-result', requireRole('student'), async (req, res) => {
+  // Whose result? The student who logged in — never an id typed into the address bar.
+  const { term, session } = req.query;
+  const student_id = req.auth.userId;
   if (!student_id || !term || !session) {
     return res.status(400).json({ error: 'student_id, term and session are required' });
   }
@@ -180,12 +192,16 @@ router.get('/verify', async (req, res) => {
  * totals, attendance and comments.
  * Query params: student_id, term, session
  */
-router.get('/result', async (req, res) => {
-  const { student_id, term, session, pin_code } = req.query;
+router.get('/result', requireRole('student'), async (req, res) => {
+  // Whose result? The student who logged in — never an id typed into the address bar.
+  const { term, session, pin_code } = req.query;
+  const student_id = req.auth.userId;
   if (!student_id || !term || !session) {
     return res.status(400).json({ error: 'student_id, term and session are required' });
   }
-  if (!pin_code) {
+  // Capital letters, spaces and dashes in a typed PIN don't matter.
+  const pinCode = String(pin_code || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  if (!pinCode) {
     return res.status(400).json({ error: 'A result PIN is required to view the full-term result', pin_required: true });
   }
 
@@ -217,6 +233,10 @@ router.get('/result', async (req, res) => {
       });
     }
 
+    // Too many wrong PINs for this student? Pause, even for the right one.
+    const pinWait = limits.pin.blockedFor(String(student_id));
+    if (pinWait) return tooMany(res, pinWait);
+
     // PIN check last, right before we actually build the result — this is the only
     // path that spends one of the student's 5 uses.
     // One UPDATE does the bind-or-verify atomically: if the PIN is fresh (student_id
@@ -231,12 +251,13 @@ router.get('/result', async (req, res) => {
          AND uses_count < max_uses
          AND (student_id IS NULL OR student_id = $2)
        RETURNING *`,
-      [pin_code, student_id]
+      [pinCode, student_id]
     );
 
     if (pinUpdateRes.rows.length === 0) {
+      limits.pin.fail(String(student_id));
       // Figure out exactly why it failed, for a clearer message.
-      const pinCheckRes = await pool.query('SELECT * FROM result_pins WHERE code = $1', [pin_code]);
+      const pinCheckRes = await pool.query('SELECT * FROM result_pins WHERE code = $1', [pinCode]);
       if (pinCheckRes.rows.length === 0) {
         return res.status(403).json({ error: 'Invalid PIN. Please check the code and try again.' });
       }

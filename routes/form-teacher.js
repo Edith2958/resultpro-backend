@@ -1,5 +1,10 @@
 const express = require('express');
 const router = express.Router();
+const { requireRole, useLoggedInTeacher } = require('../utils/auth');
+
+// Every form teacher route needs a teacher login. The teacher_id the page sends is ignored and
+// replaced with the id from the login.
+router.use(requireRole('teacher'), useLoggedInTeacher);
 const pool = require('../db/pool');
 const multer = require('multer');
 const crypto = require('crypto');
@@ -412,7 +417,9 @@ router.post(
     });
   },
   async (req, res) => {
-    const { student_id, class: className, teacher_id } = req.body;
+    // multer fills req.body AFTER the login check, so the teacher id is taken from the login directly.
+    const { student_id, class: className } = req.body;
+    const teacher_id = req.auth.userId;
 
     if (!student_id || !className || !teacher_id) {
       return res.status(400).json({ error: 'student_id, class and teacher_id are required' });

@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const pool = require('../db/pool');
+const { requireRole } = require('../utils/auth');
 
 const TERMS = ['First Term', 'Second Term', 'Third Term'];
 
@@ -32,7 +33,7 @@ router.get('/', async (req, res) => {
  * The exam office sets the current term and session.
  * body: { term: 'First Term', session: '2025/2026' }
  */
-router.put('/', async (req, res) => {
+router.put('/', requireRole('exam_officer'), async (req, res) => {
   const term = String(req.body.term || '').trim();
   // "2025-2026" and "2025 / 2026" are tidied into "2025/2026".
   const session = String(req.body.session || '').replace(/\s+/g, '').replace('-', '/');

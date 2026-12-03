@@ -1,30 +1,21 @@
 const express = require('express');
 const router = express.Router();
 const pool = require('../db/pool');
-const { loginWith, hashPassword, passwordProblem } = require('../utils/passwords');
+const { staffLoginHandler, requireRole, useLoggedInTeacher } = require('../utils/auth');
 const { getGrade, getMidTermRemark } = require('../utils/grading');
 
 /**
  * POST /api/teacher/login
  * Email + password, checked against the scrambled (bcrypt) password stored for that account.
+ * On success the browser is given a private login pass (see utils/auth.js). Too many wrong
+ * tries pauses logins for a while.
  * body: { email, password }
  */
-router.post('/login', async (req, res) => {
-  const { email, password } = req.body;
-  if (!email || !password) {
-    return res.status(400).json({ error: 'email and password are required' });
-  }
-  try {
-    const person = await loginWith('teachers', email, password);
-    if (!person) {
-      return res.status(401).json({ error: 'Incorrect email or password' });
-    }
-    res.json({ teacher: person });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Login failed' });
-  }
-});
+router.post('/login', staffLoginHandler('teacher', 'teacher'));
+
+// Everything below this line needs a valid login as 'teacher'. The teacher_id the page sends is
+// ignored and replaced with the id from the login, so one teacher can never act as another.
+router.use(requireRole('teacher'), useLoggedInTeacher);
 
 /**
  * GET /api/teacher/my-subjects
