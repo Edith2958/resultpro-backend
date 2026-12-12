@@ -49,11 +49,17 @@ async function checkPassword(plain, stored) {
  * Logs a staff member in. Returns { id, name, email } or null.
  * Email matching ignores capital letters (phone keyboards capitalise the first letter).
  */
-async function loginWith(table, email, password) {
+async function loginWith(table, email, password, schoolId) {
   if (!LOGIN_TABLES.includes(table)) throw new Error('Unknown login table');
+  // Teachers and exam officers belong to one school, so only that school's accounts are looked at.
+  // The developer belongs to no school.
+  const scoped = table !== 'developer_admins';
+  if (scoped && !schoolId) throw new Error('A school is required to log in here');
   const { rows } = await pool.query(
-    `SELECT id, name, email, password_hash FROM ${table} WHERE lower(email) = lower($1)`,
-    [String(email).trim()]
+    scoped
+      ? `SELECT id, name, email, password_hash FROM ${table} WHERE school_id = $2 AND lower(email) = lower($1)`
+      : `SELECT id, name, email, password_hash FROM ${table} WHERE lower(email) = lower($1)`,
+    scoped ? [String(email).trim(), schoolId] : [String(email).trim()]
   );
 
   if (rows.length === 0) {
@@ -65,7 +71,7 @@ async function loginWith(table, email, password) {
     const result = await checkPassword(String(password), row.password_hash);
     if (result.ok) {
       if (result.upgradedHash) {
-        await pool.query(`UPDATE ${table} SET password_hash = $1 WHERE id = $2`, [result.upgradedHash, row.id]);
+        await pool.query(`UPDATE ${table} SET password_hash = $1 WHERE id = $2 /* school-scope-ok: row.id came from the school-scoped lookup above */`, [result.upgradedHash, row.id]);
       }
       return { id: row.id, name: row.name, email: row.email };
     }

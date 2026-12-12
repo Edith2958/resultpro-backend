@@ -9,10 +9,10 @@ const { hashPassword, isHashed, LOGIN_TABLES } = require('../utils/passwords');
   let converted = 0;
   let already = 0;
   for (const table of LOGIN_TABLES) {
-    const { rows } = await pool.query(`SELECT id, password_hash FROM ${table}`);
+    const { rows } = await pool.query(`SELECT id, password_hash FROM ${table} /* school-scope-ok: owner's command-line tool, covers every school */`);
     for (const row of rows) {
       if (isHashed(row.password_hash)) { already++; continue; }
-      await pool.query(`UPDATE ${table} SET password_hash = $1 WHERE id = $2`, [await hashPassword(row.password_hash), row.id]);
+      await pool.query(`UPDATE ${table} SET password_hash = $1 WHERE id = $2 /* school-scope-ok: owner's command-line tool, covers every school */`, [await hashPassword(row.password_hash), row.id]);
       converted++;
     }
     console.log(`${table}: checked ${rows.length}`);

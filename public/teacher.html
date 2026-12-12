@@ -291,6 +291,10 @@
   </div>
   <div class="card">
     <div class="error-msg" id="loginError"></div>
+    <label for="schoolCode">School code</label>
+    <input type="text" id="schoolCode" placeholder="e.g. GREENFIELD" autocapitalize="characters" autocomplete="off" spellcheck="false" maxlength="20" />
+    <p class="school-code-status" id="schoolCodeStatus"></p>
+
     <label for="teacherEmail">Email</label>
     <input type="email" id="teacherEmail" placeholder="e.g. adeyemi@school.com" />
     <label for="teacherPassword" style="margin-top:12px;">Password</label>
@@ -389,7 +393,10 @@
   // Is someone already logged in on this browser? The server knows, so a refresh keeps you logged in.
   fetch('/api/auth/me?role=teacher')
     .then((r) => r.json())
-    .then((d) => { if (d && d.user) { teacher = d.user; boot(); } })
+    .then(async (d) => {
+      if (d && d.user) { if (d.school) await window.setSchoolCode(d.school.code); teacher = d.user; boot(); }
+      else if (d && d.school_inactive) { const e = document.getElementById('loginError'); e.textContent = d.error; e.style.display = 'block'; }
+    })
     .catch(() => {});
 
   function showToast(message) {
@@ -421,10 +428,11 @@
       const res = await fetch(`${API_BASE}/api/teacher/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ school_code: document.getElementById('schoolCode').value, email, password }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Login failed');
+      if (data.school) await window.setSchoolCode(data.school.code);
 
       teacher = data.teacher;
       boot();
@@ -469,7 +477,7 @@
     showGreeting();
 
     // Open on the term and session the exam office has set.
-    const acad = await window.academicReady;
+    const acad = await window.refreshAcademic();
     if (acad) {
       document.getElementById('termSelect').value = acad.current_term;
       document.getElementById('sessionInput').value = acad.current_session;
@@ -684,7 +692,7 @@
     const el = document.getElementById('deadlineCountdown');
 
     try {
-      const res = await fetch(`${API_BASE}/api/term-settings?term=${encodeURIComponent(term)}&session=${encodeURIComponent(session)}`);
+      const res = await fetch(`${API_BASE}/api/term-settings?term=${encodeURIComponent(term)}&session=${encodeURIComponent(session)}&${window.schoolCodeQuery()}`);
       const data = await res.json();
       const deadline = data.settings?.teacher_deadline;
 

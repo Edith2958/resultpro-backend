@@ -130,6 +130,17 @@
 <link rel="icon" type="image/png" href="/icons/icon-192.png">
 <link rel="stylesheet" href="/theme.css">
 <script src="/theme.js"></script>
+<style>
+  .code-card { max-width: 420px; margin: 0 auto 24px; background: var(--card, #fff); border: 2px solid var(--border, #E5E5E5);
+               border-radius: 18px; padding: 20px; box-shadow: 0 4px 0 var(--border, #E5E5E5); }
+  .code-card label { display:block; font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: .4px; margin-bottom: 6px; color: var(--text-soft, #777); }
+  .code-card input { width:100%; box-sizing:border-box; padding: 14px; font-size: 18px; font-weight: 800; letter-spacing: 2px; text-align:center;
+                     border: 2px solid var(--border, #E5E5E5); border-radius: 14px; background: var(--cream, #F7F7F7); color: var(--text, #3C3C3C);
+                     font-family: inherit; text-transform: uppercase; margin-bottom: 12px; }
+  .code-card .school-code-status { text-align:center; margin: 0; }
+  .change-school { text-align:center; font-size: 13px; margin: 18px 0 0; }
+  .change-school a { color: var(--text-soft, #777); font-weight: 700; }
+</style>
 </head>
 <body>
 <div class="wrap">
@@ -137,10 +148,16 @@
   <div class="hero">
     <div class="crest" data-school-crest></div>
     <h1 data-school-name></h1>
-    <p>Result portal — pick where you're headed</p>
+    <p id="heroText">Enter your school code to continue</p>
   </div>
 
-  <div class="grid">
+  <div class="code-card" id="codeCard">
+    <label for="schoolCode">School code</label>
+    <input type="text" id="schoolCode" placeholder="e.g. GREENFIELD" autocapitalize="characters" autocomplete="off" spellcheck="false" maxlength="20" />
+    <p class="school-code-status" id="schoolCodeStatus"></p>
+  </div>
+
+  <div class="grid" id="roleGrid" style="display:none;">
     <a href="/index.html" class="role-card student">
       <div class="icon">🎓</div>
       <h2>I'm a Student</h2>
@@ -167,10 +184,30 @@
 
   </div>
 
+  <p class="change-school" id="changeSchool" style="display:none;"><a href="#" id="changeLink">Not your school? Change it</a></p>
+
   <p class="footer-note">Powered by ResultPro</p>
 
 </div>
 <script src="/pwa.js"></script>
 <script src="/branding.js"></script>
+<script>
+  // The role cards appear once a school code has been recognised; the school's name and logo take over the header.
+  function showSchool(school) {
+    const known = !!school;
+    document.getElementById('roleGrid').style.display = known ? '' : 'none';
+    document.getElementById('codeCard').style.display = known ? 'none' : 'block';
+    document.getElementById('changeSchool').style.display = known ? 'block' : 'none';
+    document.getElementById('heroText').textContent = known ? "Result portal \u2014 pick where you're headed" : 'Enter your school code to continue';
+  }
+  window.schoolReady.then(showSchool);
+  window.addEventListener('resultpro:school', (e) => showSchool(e.detail.school));
+  document.getElementById('changeLink').addEventListener('click', (e) => {
+    e.preventDefault();
+    document.getElementById('schoolCode').value = '';
+    document.getElementById('schoolCodeStatus').textContent = '';
+    window.setSchoolCode('');
+  });
+</script>
 </body>
 </html>

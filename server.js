@@ -58,5 +58,15 @@ app.use('/api/academic', academicRoutes);
 // The homepage is the landing page (role picker). Every other page is reachable directly by name.
 app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'public', 'landing.html')));
 
+// Safety net. Express 4 does not catch errors thrown inside async handlers, and an uncaught one
+// would stop the whole server for every school. Log it and keep serving instead.
+process.on('unhandledRejection', (err) => console.error('Unhandled error (server kept running):', err));
+process.on('uncaughtException', (err) => console.error('Uncaught error (server kept running):', err));
+app.use((err, req, res, next) => {
+  console.error(err);
+  if (res.headersSent) return next(err);
+  res.status(500).json({ error: 'Something went wrong. Please try again.' });
+});
+
 const PORT = process.env.PORT || 4000;
 app.listen(PORT, () => console.log(`ResultPro API listening on port ${PORT}`));

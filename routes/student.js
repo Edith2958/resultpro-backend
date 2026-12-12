@@ -3,18 +3,21 @@ const router = express.Router();
 const pool = require('../db/pool');
 const { startSession, requireRole, tooMany } = require('../utils/auth');
 const { limits } = require('../utils/rateLimit');
+const { normalizeCode, findSchoolByCode, accessProblem, publicProfile } = require('../utils/schools');
 const { getGrade, rankByTotal, ordinal, getPrincipalComment } = require('../utils/grading');
 const { buildVerification, isValidVerifyCode } = require('../utils/verification');
 
 /**
  * POST /api/student/login
- * Admission number + SURNAME. On success the browser gets a short student pass, and the result pages
- * use it to know whose result to show. Too many wrong surnames for one admission number pauses tries.
+ * SCHOOL CODE + admission number + SURNAME. Admission numbers are only unique inside one school,
+ * so the school code says which school's student this is. On success the browser gets a short
+ * student pass that remembers the school and the student.
+ * Too many wrong surnames for one admission number pauses tries.
  */
 router.post('/login', async (req, res) => {
-  const { admission_no, surname } = req.body || {};
-  if (!admission_no || !surname) {
-    return res.status(400).json({ error: 'admission_no and surname are required' });
+  const { school_code, admission_no, surname } = req.body || {};
+  if (!school_code || !admission_no || !surname) {
+    return res.status(400).json({ error: 'School code, admission number and surname are required' });
   }
 
   // Extra spaces and capital letters don't matter, but the SURNAME must match exactly —
@@ -24,27 +27,37 @@ router.post('/login', async (req, res) => {
     return res.status(400).json({ error: 'Please enter your surname' });
   }
 
+  const code = normalizeCode(school_code);
   const admission = String(admission_no).trim();
-  const wait = Math.max(limits.studentAdmission.blockedFor(admission), limits.studentIp.blockedFor(req.ip));
+  const key = `${code}:${admission}`;
+  const wait = Math.max(limits.studentAdmission.blockedFor(key), limits.studentIp.blockedFor(req.ip));
   if (wait) return tooMany(res, wait);
 
   try {
+    const school = await findSchoolByCode(code);
+    if (!school) {
+      limits.studentIp.fail(req.ip); // guessing school codes counts as guessing
+      return res.status(404).json({ error: 'School code not recognised. Check it and try again.' });
+    }
+    const problem = accessProblem(school);
+    if (problem) return res.status(403).json({ error: problem, school_inactive: true });
+
     const { rows } = await pool.query(
       `SELECT id, name, surname, first_name, middle_name, admission_no, class, photo_url FROM students
-       WHERE admission_no = $1
-         AND lower(regexp_replace(trim(surname), '\\s+', ' ', 'g')) = lower($2)`,
-      [admission, typed]
+       WHERE school_id = $1 AND admission_no = $2
+         AND lower(regexp_replace(trim(surname), '\\s+', ' ', 'g')) = lower($3)`,
+      [school.id, admission, typed]
     );
 
     if (rows.length === 0) {
-      limits.studentAdmission.fail(admission);
+      limits.studentAdmission.fail(key);
       limits.studentIp.fail(req.ip);
-      return res.status(404).json({ error: 'No matching student found. Check your admission number and surname.' });
+      return res.status(404).json({ error: 'No matching student found. Check your school code, admission number and surname.' });
     }
 
-    limits.studentAdmission.clear(admission);
-    await startSession(req, res, 'student', rows[0].id);
-    res.json({ student: rows[0] });
+    limits.studentAdmission.clear(key);
+    await startSession(req, res, 'student', rows[0].id, school.id);
+    res.json({ student: rows[0], school: { code: school.code, name: school.name } });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Login failed' });
@@ -66,7 +79,7 @@ router.get('/midterm-result', requireRole('student'), async (req, res) => {
   }
 
   try {
-    const studentRes = await pool.query('SELECT * FROM students WHERE id = $1', [student_id]);
+    const studentRes = await pool.query('SELECT * FROM students WHERE id = $1 AND school_id = $2', [student_id, req.auth.schoolId]);
     if (studentRes.rows.length === 0) {
       return res.status(404).json({ error: 'Student not found' });
     }
@@ -76,10 +89,10 @@ router.get('/midterm-result', requireRole('student'), async (req, res) => {
       `SELECT sub.id AS subject_id, sub.name AS subject_name, m.assignment_score, m.test_score
        FROM mid_term_results m
        JOIN subjects sub ON sub.id = m.subject_id
-       WHERE m.student_id = $1 AND m.term = $2 AND m.session = $3
+       WHERE m.school_id = $4 AND m.student_id = $1 AND m.term = $2 AND m.session = $3
          AND (m.assignment_score IS NOT NULL OR m.test_score IS NOT NULL)
        ORDER BY sub.name ASC`,
-      [student_id, term, session]
+      [student_id, term, session, req.auth.schoolId]
     );
 
     const subjects = rows.map((row) => {
@@ -109,7 +122,7 @@ router.get('/midterm-result', requireRole('student'), async (req, res) => {
 router.get('/photo/:token', async (req, res) => {
   if (!/^[a-f0-9]{32}$/.test(req.params.token)) return res.status(404).end();
   try {
-    const { rows } = await pool.query('SELECT mime_type, data FROM student_photos WHERE token = $1', [req.params.token]);
+    const { rows } = await pool.query('SELECT mime_type, data FROM student_photos WHERE token = $1 /* school-scope-ok: looked up by the unguessable photo token */', [req.params.token]);
     if (rows.length === 0) return res.status(404).end();
     res.set('Content-Type', rows[0].mime_type);
     res.set('Cache-Control', 'public, max-age=31536000, immutable');
@@ -133,23 +146,24 @@ router.get('/verify', async (req, res) => {
   }
 
   try {
-    const settingsRes = await pool.query(
-      'SELECT result_release_at FROM term_settings WHERE term = $1 AND session = $2',
-      [term, session]
-    );
-    const releaseAt = settingsRes.rows[0]?.result_release_at;
-    if (releaseAt && new Date(releaseAt) > new Date()) {
-      return res.status(403).json({ valid: false, error: 'These results have not been released yet.' });
-    }
-
+    // The student id is covered by the signed code, so it can be trusted; the school comes from the student.
     const studentRes = await pool.query(
-      'SELECT name, admission_no, class FROM students WHERE id = $1',
+      'SELECT name, admission_no, class, school_id FROM students WHERE id = $1 /* school-scope-ok: the id is covered by the signed verification code */',
       [student_id]
     );
     if (studentRes.rows.length === 0) {
       return res.status(404).json({ valid: false, error: 'This result could not be verified.' });
     }
     const student = studentRes.rows[0];
+
+    const settingsRes = await pool.query(
+      'SELECT result_release_at FROM term_settings WHERE school_id = $3 AND term = $1 AND session = $2',
+      [term, session, student.school_id]
+    );
+    const releaseAt = settingsRes.rows[0]?.result_release_at;
+    if (releaseAt && new Date(releaseAt) > new Date()) {
+      return res.status(403).json({ valid: false, error: 'These results have not been released yet.' });
+    }
 
     // Same scoring rule as the result page: CA comes from mid-term, or the manual CA if there's no mid-term.
     const scoresRes = await pool.query(
@@ -160,9 +174,9 @@ router.get('/verify', async (req, res) => {
          + COALESCE(r.exam_score, 0) AS total
        FROM results r
        LEFT JOIN mid_term_results m
-         ON m.student_id = r.student_id AND m.subject_id = r.subject_id AND m.term = r.term AND m.session = r.session
-       WHERE r.student_id = $1 AND r.term = $2 AND r.session = $3`,
-      [student_id, term, session]
+         ON m.student_id = r.student_id AND m.school_id = r.school_id AND m.subject_id = r.subject_id AND m.term = r.term AND m.session = r.session
+       WHERE r.school_id = $4 AND r.student_id = $1 AND r.term = $2 AND r.session = $3`,
+      [student_id, term, session, student.school_id]
     );
     if (scoresRes.rows.length === 0) {
       return res.status(404).json({ valid: false, error: 'No result found for this student.' });
@@ -175,6 +189,7 @@ router.get('/verify', async (req, res) => {
     res.json({
       valid: true,
       student: { name: student.name, admission_no: student.admission_no, class: student.class },
+      school: await publicProfile(student.school_id),
       term, session,
       total_score: totalScore,
       max_obtainable: maxObtainable,
@@ -209,8 +224,8 @@ router.get('/result', requireRole('student'), async (req, res) => {
     // Check the release date first — never leak result data before the exam office says so,
     // and don't waste a PIN use on a check that was always going to be blocked.
     const settingsRes = await pool.query(
-      'SELECT result_release_at FROM term_settings WHERE term = $1 AND session = $2',
-      [term, session]
+      'SELECT result_release_at FROM term_settings WHERE school_id = $3 AND term = $1 AND session = $2',
+      [term, session, req.auth.schoolId]
     );
     const releaseAt = settingsRes.rows[0]?.result_release_at;
     if (releaseAt && new Date(releaseAt) > new Date()) {
@@ -223,8 +238,8 @@ router.get('/result', requireRole('student'), async (req, res) => {
     // Fee check — a student with no row here is cleared by default; only an
     // explicit cleared=false row blocks them. Also checked before touching the PIN.
     const feeRes = await pool.query(
-      'SELECT cleared FROM fee_status WHERE student_id = $1 AND term = $2 AND session = $3',
-      [student_id, term, session]
+      'SELECT cleared FROM fee_status WHERE school_id = $4 AND student_id = $1 AND term = $2 AND session = $3',
+      [student_id, term, session, req.auth.schoolId]
     );
     if (feeRes.rows.length > 0 && feeRes.rows[0].cleared === false) {
       return res.status(403).json({
@@ -248,16 +263,17 @@ router.get('/result', requireRole('student'), async (req, res) => {
            student_id = COALESCE(student_id, $2),
            first_used_at = COALESCE(first_used_at, NOW())
        WHERE code = $1
+         AND school_id = $3          -- a PIN only ever works for the school it was made for
          AND uses_count < max_uses
          AND (student_id IS NULL OR student_id = $2)
        RETURNING *`,
-      [pinCode, student_id]
+      [pinCode, student_id, req.auth.schoolId]
     );
 
     if (pinUpdateRes.rows.length === 0) {
       limits.pin.fail(String(student_id));
       // Figure out exactly why it failed, for a clearer message.
-      const pinCheckRes = await pool.query('SELECT * FROM result_pins WHERE code = $1', [pinCode]);
+      const pinCheckRes = await pool.query('SELECT * FROM result_pins WHERE code = $1 AND school_id = $2', [pinCode, req.auth.schoolId]);
       if (pinCheckRes.rows.length === 0) {
         return res.status(403).json({ error: 'Invalid PIN. Please check the code and try again.' });
       }
@@ -271,7 +287,7 @@ router.get('/result', requireRole('student'), async (req, res) => {
       return res.status(403).json({ error: 'This PIN could not be used. Please check the code and try again.' });
     }
 
-    const studentRes = await pool.query('SELECT * FROM students WHERE id = $1', [student_id]);
+    const studentRes = await pool.query('SELECT * FROM students WHERE id = $1 AND school_id = $2', [student_id, req.auth.schoolId]);
     if (studentRes.rows.length === 0) {
       return res.status(404).json({ error: 'Student not found' });
     }
@@ -285,10 +301,10 @@ router.get('/result', requireRole('student'), async (req, res) => {
        FROM results r
        JOIN subjects sub ON sub.id = r.subject_id
        LEFT JOIN mid_term_results m
-         ON m.student_id = r.student_id AND m.subject_id = r.subject_id AND m.term = r.term AND m.session = r.session
-       WHERE r.student_id = $1 AND r.term = $2 AND r.session = $3
+         ON m.student_id = r.student_id AND m.school_id = r.school_id AND m.subject_id = r.subject_id AND m.term = r.term AND m.session = r.session
+       WHERE r.school_id = $4 AND r.student_id = $1 AND r.term = $2 AND r.session = $3
        ORDER BY sub.name ASC`,
-      [student_id, term, session]
+      [student_id, term, session, req.auth.schoolId]
     );
 
     const subjects = scoresRes.rows.map((row) => {
@@ -315,9 +331,9 @@ router.get('/result', requireRole('student'), async (req, res) => {
                 COALESCE(m.assignment_score,0) + COALESCE(m.test_score,0) + COALESCE(r.exam_score,0) AS total
          FROM results r
          LEFT JOIN mid_term_results m
-           ON m.student_id = r.student_id AND m.subject_id = r.subject_id AND m.term = r.term AND m.session = r.session
-         WHERE r.class = $1 AND r.subject_id = $2 AND r.term = $3 AND r.session = $4`,
-        [student.class, s.subject_id, term, session]
+           ON m.student_id = r.student_id AND m.school_id = r.school_id AND m.subject_id = r.subject_id AND m.term = r.term AND m.session = r.session
+         WHERE r.school_id = $5 AND r.class = $1 AND r.subject_id = $2 AND r.term = $3 AND r.session = $4`,
+        [student.class, s.subject_id, term, session, req.auth.schoolId]
       );
       const entries = classScoresRes.rows.map((r) => ({ studentId: r.student_id, total: Number(r.total) }));
       const ranked = rankByTotal(entries);
@@ -332,10 +348,10 @@ router.get('/result', requireRole('student'), async (req, res) => {
               SUM(COALESCE(m.assignment_score,0) + COALESCE(m.test_score,0) + COALESCE(r.exam_score,0)) AS total
        FROM results r
        LEFT JOIN mid_term_results m
-         ON m.student_id = r.student_id AND m.subject_id = r.subject_id AND m.term = r.term AND m.session = r.session
-       WHERE r.class = $1 AND r.term = $2 AND r.session = $3
+         ON m.student_id = r.student_id AND m.school_id = r.school_id AND m.subject_id = r.subject_id AND m.term = r.term AND m.session = r.session
+       WHERE r.school_id = $4 AND r.class = $1 AND r.term = $2 AND r.session = $3
        GROUP BY r.student_id`,
-      [student.class, term, session]
+      [student.class, term, session, req.auth.schoolId]
     );
     const classEntries = classTotalsRes.rows.map((r) => ({ studentId: r.student_id, total: Number(r.total) }));
     const classRanked = rankByTotal(classEntries);
@@ -343,8 +359,8 @@ router.get('/result', requireRole('student'), async (req, res) => {
 
     // 4. Attendance + comments
     const termRecordRes = await pool.query(
-      `SELECT * FROM term_records WHERE student_id = $1 AND term = $2 AND session = $3`,
-      [student_id, term, session]
+      `SELECT * FROM term_records WHERE school_id = $4 AND student_id = $1 AND term = $2 AND session = $3`,
+      [student_id, term, session, req.auth.schoolId]
     );
     const termRecord = termRecordRes.rows[0] || null;
 

@@ -67,6 +67,7 @@
       const res = await fetch(`${API_BASE}/api/student/verify?${params.toString()}`);
       const data = await res.json();
       if (!res.ok || !data.valid) throw new Error(data.error || 'This result could not be verified.');
+      if (data.school) window.applySchoolBranding(data.school); // the school that issued THIS result
 
       card.innerHTML = `
         <span class="badge ok">✅ Genuine result</span>

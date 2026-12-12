@@ -33,8 +33,8 @@ router.get('/my-class', async (req, res) => {
 
   try {
     const { rows } = await pool.query(
-      `SELECT class FROM form_teacher_classes WHERE teacher_id = $1`,
-      [teacher_id]
+      `SELECT class FROM form_teacher_classes WHERE school_id = $2 AND teacher_id = $1`,
+      [teacher_id, req.auth.schoolId]
     );
     res.json({ class: rows[0]?.class || null });
   } catch (err) {
@@ -43,10 +43,10 @@ router.get('/my-class', async (req, res) => {
   }
 });
 
-async function isFormTeacherOf(teacherId, className) {
+async function isFormTeacherOf(schoolId, teacherId, className) {
   const { rows } = await pool.query(
-    `SELECT 1 FROM form_teacher_classes WHERE teacher_id = $1 AND class = $2`,
-    [teacherId, className]
+    `SELECT 1 FROM form_teacher_classes WHERE school_id = $3 AND teacher_id = $1 AND class = $2`,
+    [teacherId, className, schoolId]
   );
   return rows.length > 0;
 }
@@ -64,7 +64,7 @@ router.get('/broadsheet', async (req, res) => {
   }
 
   try {
-    if (!(await isFormTeacherOf(teacher_id, className))) {
+    if (!(await isFormTeacherOf(req.auth.schoolId, teacher_id, className))) {
       return res.status(403).json({ error: 'You are not the form teacher for this class' });
     }
 
@@ -72,15 +72,15 @@ router.get('/broadsheet', async (req, res) => {
       `SELECT DISTINCT sub.id, sub.name
        FROM teacher_subjects ts
        JOIN subjects sub ON sub.id = ts.subject_id
-       WHERE ts.class = $1
+       WHERE ts.school_id = $2 AND ts.class = $1
        ORDER BY sub.name ASC`,
-      [className]
+      [className, req.auth.schoolId]
     );
     const subjects = subjectsRes.rows;
 
     const studentsRes = await pool.query(
-      `SELECT id, name, admission_no FROM students WHERE class = $1 ORDER BY name ASC`,
-      [className]
+      `SELECT id, name, admission_no FROM students WHERE school_id = $2 AND class = $1 ORDER BY name ASC`,
+      [className, req.auth.schoolId]
     );
     const students = studentsRes.rows;
 
@@ -89,9 +89,9 @@ router.get('/broadsheet', async (req, res) => {
               m.assignment_score, m.test_score, r.exam_score, r.manual_ca_override
        FROM results r
        LEFT JOIN mid_term_results m
-         ON m.student_id = r.student_id AND m.subject_id = r.subject_id AND m.term = r.term AND m.session = r.session
-       WHERE r.class = $1 AND r.term = $2 AND r.session = $3`,
-      [className, term, session]
+         ON m.student_id = r.student_id AND m.school_id = r.school_id AND m.subject_id = r.subject_id AND m.term = r.term AND m.session = r.session
+       WHERE r.school_id = $4 AND r.class = $1 AND r.term = $2 AND r.session = $3`,
+      [className, term, session, req.auth.schoolId]
     );
 
     const scoreMap = {};
@@ -165,13 +165,13 @@ router.get('/class-result-slips', async (req, res) => {
   }
 
   try {
-    if (!(await isFormTeacherOf(teacher_id, className))) {
+    if (!(await isFormTeacherOf(req.auth.schoolId, teacher_id, className))) {
       return res.status(403).json({ error: 'You are not the form teacher for this class' });
     }
 
     const studentsRes = await pool.query(
-      `SELECT id, name, admission_no, photo_url FROM students WHERE class = $1 ORDER BY name ASC`,
-      [className]
+      `SELECT id, name, admission_no, photo_url FROM students WHERE school_id = $2 AND class = $1 ORDER BY name ASC`,
+      [className, req.auth.schoolId]
     );
     const students = studentsRes.rows;
 
@@ -179,9 +179,9 @@ router.get('/class-result-slips', async (req, res) => {
       `SELECT DISTINCT sub.id, sub.name
        FROM teacher_subjects ts
        JOIN subjects sub ON sub.id = ts.subject_id
-       WHERE ts.class = $1
+       WHERE ts.school_id = $2 AND ts.class = $1
        ORDER BY sub.name ASC`,
-      [className]
+      [className, req.auth.schoolId]
     );
     const subjects = subjectsRes.rows;
 
@@ -190,9 +190,9 @@ router.get('/class-result-slips', async (req, res) => {
               m.assignment_score, m.test_score, r.exam_score, r.exam_absent, r.manual_ca_override
        FROM results r
        LEFT JOIN mid_term_results m
-         ON m.student_id = r.student_id AND m.subject_id = r.subject_id AND m.term = r.term AND m.session = r.session
-       WHERE r.class = $1 AND r.term = $2 AND r.session = $3`,
-      [className, term, session]
+         ON m.student_id = r.student_id AND m.school_id = r.school_id AND m.subject_id = r.subject_id AND m.term = r.term AND m.session = r.session
+       WHERE r.school_id = $4 AND r.class = $1 AND r.term = $2 AND r.session = $3`,
+      [className, term, session, req.auth.schoolId]
     );
 
     const scoreMap = {}; // "studentId-subjectId" -> { ca, exam, total, grade, remark }
@@ -239,8 +239,8 @@ router.get('/class-result-slips', async (req, res) => {
     // Attendance + comments, one row per student for this term+session
     const termRecordsRes = await pool.query(
       `SELECT student_id, times_present, times_absent, total_days, form_teacher_comment, principal_comment
-       FROM term_records WHERE class = $1 AND term = $2 AND session = $3`,
-      [className, term, session]
+       FROM term_records WHERE school_id = $4 AND class = $1 AND term = $2 AND session = $3`,
+      [className, term, session, req.auth.schoolId]
     );
     const termRecordMap = {};
     termRecordsRes.rows.forEach((r) => { termRecordMap[r.student_id] = r; });
@@ -312,7 +312,7 @@ router.get('/roster', async (req, res) => {
   }
 
   try {
-    if (!(await isFormTeacherOf(teacher_id, className))) {
+    if (!(await isFormTeacherOf(req.auth.schoolId, teacher_id, className))) {
       return res.status(403).json({ error: 'You are not the form teacher for this class' });
     }
     const { rows } = await pool.query(
@@ -321,10 +321,10 @@ router.get('/roster', async (req, res) => {
               t.form_teacher_comment, t.principal_comment
        FROM students s
        LEFT JOIN term_records t
-         ON t.student_id = s.id AND t.term = $2 AND t.session = $3
-       WHERE s.class = $1
+         ON t.student_id = s.id AND t.school_id = s.school_id AND t.term = $2 AND t.session = $3
+       WHERE s.school_id = $4 AND s.class = $1
        ORDER BY s.name ASC`,
-      [className, term, session]
+      [className, term, session, req.auth.schoolId]
     );
 
     res.json({ roster: rows });
@@ -354,9 +354,18 @@ router.post('/term-records', async (req, res) => {
     return res.status(400).json({ error: 'class, term, session, teacher_id and records[] are required' });
   }
 
-  if (!(await isFormTeacherOf(teacher_id, className))) {
+  if (!(await isFormTeacherOf(req.auth.schoolId, teacher_id, className))) {
     return res.status(403).json({ error: 'You are not the form teacher for this class' });
   }
+
+  // Every student in the batch must really be in this class of this school.
+  const ids = records.map((r) => Number(r.student_id));
+  if (ids.some((id) => !Number.isInteger(id))) return res.status(400).json({ error: 'Every row needs a valid student.' });
+  const inClass = await pool.query(
+    'SELECT id FROM students WHERE school_id = $3 AND class = $1 AND id = ANY($2::int[])',
+    [className, ids, req.auth.schoolId]
+  );
+  if (inClass.rows.length !== new Set(ids).size) return res.status(400).json({ error: 'Some of these students are not in this class.' });
 
   const client = await pool.connect();
   try {
@@ -375,8 +384,8 @@ router.post('/term-records', async (req, res) => {
       await client.query(
         `INSERT INTO term_records
            (student_id, class, term, session, times_present, times_absent, total_days,
-            form_teacher_comment, principal_comment)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+            form_teacher_comment, principal_comment, school_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$15)
          ON CONFLICT (student_id, term, session)
          DO UPDATE SET
            ${setClause}`,
@@ -384,6 +393,7 @@ router.post('/term-records', async (req, res) => {
           r.student_id, className, term, session,
           ...FIELDS.map((f) => clean(r[f])),
           ...FIELDS.map((f) => has(r, f)),
+          req.auth.schoolId,
         ]
       );
     }
@@ -429,12 +439,12 @@ router.post(
     }
 
     try {
-      if (!(await isFormTeacherOf(teacher_id, className))) {
+      if (!(await isFormTeacherOf(req.auth.schoolId, teacher_id, className))) {
         return res.status(403).json({ error: 'You are not the form teacher for this class' });
       }
 
       // The student must actually be in this teacher's class.
-      const studentRes = await pool.query('SELECT 1 FROM students WHERE id = $1 AND class = $2', [student_id, className]);
+      const studentRes = await pool.query('SELECT 1 FROM students WHERE school_id = $3 AND id = $1 AND class = $2', [student_id, className, req.auth.schoolId]);
       if (studentRes.rows.length === 0) {
         return res.status(403).json({ error: 'That student is not in your class' });
       }
@@ -442,15 +452,15 @@ router.post(
       // A new random token on every upload: the link can't be guessed, and browsers never show an old cached photo.
       const token = crypto.randomBytes(16).toString('hex');
       await pool.query(
-        `INSERT INTO student_photos (student_id, token, mime_type, data, updated_at)
-         VALUES ($1, $2, $3, $4, NOW())
+        `INSERT INTO student_photos (student_id, token, mime_type, data, school_id, updated_at)
+         VALUES ($1, $2, $3, $4, $5, NOW())
          ON CONFLICT (student_id)
          DO UPDATE SET token = $2, mime_type = $3, data = $4, updated_at = NOW()`,
-        [student_id, token, req.file.mimetype, req.file.buffer]
+        [student_id, token, req.file.mimetype, req.file.buffer, req.auth.schoolId]
       );
 
       const photoUrl = `/api/student/photo/${token}`;
-      await pool.query('UPDATE students SET photo_url = $1 WHERE id = $2', [photoUrl, student_id]);
+      await pool.query('UPDATE students SET photo_url = $1 WHERE id = $2 AND school_id = $3', [photoUrl, student_id, req.auth.schoolId]);
 
       res.json({ success: true, photo_url: photoUrl });
     } catch (err) {

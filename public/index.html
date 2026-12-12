@@ -309,6 +309,10 @@
 
     <div class="error-msg" id="loginError"></div>
 
+    <label for="schoolCode">School code</label>
+    <input type="text" id="schoolCode" placeholder="e.g. GREENFIELD" autocapitalize="characters" autocomplete="off" spellcheck="false" maxlength="20" />
+    <p class="school-code-status" id="schoolCodeStatus"></p>
+
     <label for="admissionNo">Admission number</label>
     <input type="text" id="admissionNo" placeholder="e.g. 245" />
 
@@ -437,17 +441,19 @@
   }
   togglePinField(); // set correct initial state on page load
 
-  // Open on the term and session the exam office has set. Students can still pick an earlier one.
-  (async function useCurrentAcademic() {
-    const a = await window.academicReady;
-    if (!a) return;
+  // Open on the term and session the school's exam office has set. Students can still pick an earlier one.
+  // This runs when the page opens (if a school code is remembered) and again whenever a school code is typed.
+  function useCurrentAcademic(a) {
     const sessionSelect = document.getElementById('sessionInput');
+    if (!a) return;
     sessionSelect.innerHTML = a.sessions
       .map((x) => `<option value="${x}">${x}${x === a.current_session ? ' (current)' : ''}</option>`).join('');
     sessionSelect.value = a.current_session;
     document.getElementById('termSelect').value = a.current_term;
     checkReleaseCountdown();
-  })();
+  }
+  window.academicReady.then(useCurrentAcademic);
+  window.addEventListener('resultpro:school', (e) => useCurrentAcademic(e.detail.academic));
 
   async function checkReleaseCountdown() {
     clearInterval(releaseCountdownInterval);
@@ -462,7 +468,7 @@
     }
 
     try {
-      const res = await fetch(`${API_BASE}/api/term-settings?term=${encodeURIComponent(term)}&session=${encodeURIComponent(session)}`);
+      const res = await fetch(`${API_BASE}/api/term-settings?term=${encodeURIComponent(term)}&session=${encodeURIComponent(session)}&${window.schoolCodeQuery()}`);
       const data = await res.json();
       const releaseAt = data.settings?.result_release_at;
 
@@ -530,7 +536,7 @@
       const loginRes = await fetch(`${API_BASE}/api/student/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ admission_no: admissionNo, surname }),
+        body: JSON.stringify({ school_code: document.getElementById('schoolCode').value, admission_no: admissionNo, surname }),
       });
       const loginData = await loginRes.json();
 

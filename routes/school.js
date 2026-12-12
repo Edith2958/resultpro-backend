@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const multer = require('multer');
 const pool = require('../db/pool');
 const { requireRole } = require('../utils/auth');
+const { findSchoolByCode, accessProblem, publicProfile } = require('../utils/schools');
 
 // The logo is kept in memory just long enough to save it into the database.
 const upload = multer({
@@ -12,32 +13,42 @@ const upload = multer({
   fileFilter: (req, file, cb) => cb(null, ['image/png', 'image/jpeg', 'image/webp'].includes(file.mimetype)),
 });
 
-// Everything the pages need to show the school: name, contact details, and the logo link.
-async function loadSchool() {
-  const { rows } = await pool.query(
-    `SELECT s.name, s.email, s.address, s.phone, l.token AS logo_token
-     FROM school_settings s
-     LEFT JOIN school_logo l ON l.id = 1
-     WHERE s.id = 1`
-  );
-  const r = rows[0] || { name: 'My School' };
-  return {
-    name: r.name,
-    email: r.email || '',
-    address: r.address || '',
-    phone: r.phone || '',
-    logo_url: r.logo_token ? `/api/school/logo/${r.logo_token}` : null,
-  };
-}
-
 /**
- * GET /api/school
- * Public — every page (including the login pages) uses this to show the school's name and logo.
+ * GET /api/school?code=GREENFIELD
+ * Public — the pages use this to show a school's name and logo once someone has typed its code.
+ * Says only whether the school is open for business, never why.
  */
 router.get('/', async (req, res) => {
   try {
+    const school = await findSchoolByCode(req.query.code);
+    if (!school) return res.status(404).json({ error: 'School code not recognised.' });
     res.set('Cache-Control', 'no-cache');
-    res.json({ school: await loadSchool() });
+    res.json({ school: await publicProfile(school.id), accessible: accessProblem(school) === null });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to load school details' });
+  }
+});
+
+/**
+ * GET /api/school/mine
+ * The exam officer's own school, including how long the subscription has left.
+ */
+router.get('/mine', requireRole('exam_officer'), async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      'SELECT status, subscription_starts_at, subscription_ends_at FROM schools WHERE id = $1',
+      [req.auth.schoolId]
+    );
+    const sub = rows[0];
+    const daysLeft = sub.subscription_ends_at
+      ? Math.ceil((new Date(sub.subscription_ends_at) - new Date()) / 86400000)
+      : null;
+    res.set('Cache-Control', 'no-store');
+    res.json({
+      school: await publicProfile(req.auth.schoolId),
+      subscription: { status: sub.status, starts_at: sub.subscription_starts_at, ends_at: sub.subscription_ends_at, days_left: daysLeft },
+    });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to load school details' });
@@ -46,7 +57,7 @@ router.get('/', async (req, res) => {
 
 /**
  * PUT /api/school
- * Exam office edits the school name, email, address and phone.
+ * Exam office edits their school's name, email, address and phone.
  * body: { name, email, address, phone }
  */
 router.put('/', requireRole('exam_officer'), async (req, res) => {
@@ -67,13 +78,10 @@ router.put('/', requireRole('exam_officer'), async (req, res) => {
 
   try {
     await pool.query(
-      `INSERT INTO school_settings (id, name, email, address, phone, updated_at)
-       VALUES (1, $1, $2, $3, $4, NOW())
-       ON CONFLICT (id)
-       DO UPDATE SET name = $1, email = $2, address = $3, phone = $4, updated_at = NOW()`,
-      [name, email || null, address || null, phone || null]
+      'UPDATE schools SET name = $1, email = $2, address = $3, phone = $4 WHERE id = $5',
+      [name, email || null, address || null, phone || null, req.auth.schoolId]
     );
-    res.json({ school: await loadSchool() });
+    res.json({ school: await publicProfile(req.auth.schoolId) });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to save school details' });
@@ -104,13 +112,13 @@ router.post(
       // A new random token on every upload, so browsers never show an old cached logo.
       const token = crypto.randomBytes(16).toString('hex');
       await pool.query(
-        `INSERT INTO school_logo (id, token, mime_type, data, updated_at)
-         VALUES (1, $1, $2, $3, NOW())
-         ON CONFLICT (id)
-         DO UPDATE SET token = $1, mime_type = $2, data = $3, updated_at = NOW()`,
-        [token, req.file.mimetype, req.file.buffer]
+        `INSERT INTO school_logos (school_id, token, mime_type, data, updated_at)
+         VALUES ($1, $2, $3, $4, NOW())
+         ON CONFLICT (school_id)
+         DO UPDATE SET token = $2, mime_type = $3, data = $4, updated_at = NOW()`,
+        [req.auth.schoolId, token, req.file.mimetype, req.file.buffer]
       );
-      res.json({ school: await loadSchool() });
+      res.json({ school: await publicProfile(req.auth.schoolId) });
     } catch (err) {
       console.error(err);
       res.status(500).json({ error: 'Failed to save the logo' });
@@ -124,8 +132,8 @@ router.post(
  */
 router.delete('/logo', requireRole('exam_officer'), async (req, res) => {
   try {
-    await pool.query('DELETE FROM school_logo WHERE id = 1');
-    res.json({ school: await loadSchool() });
+    await pool.query('DELETE FROM school_logos WHERE school_id = $1', [req.auth.schoolId]);
+    res.json({ school: await publicProfile(req.auth.schoolId) });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to remove the logo' });
@@ -134,12 +142,16 @@ router.delete('/logo', requireRole('exam_officer'), async (req, res) => {
 
 /**
  * GET /api/school/logo/:token
- * Serves the logo. The token changes with every upload, so it is safe to cache for a long time.
+ * Serves a logo. The token is random, unguessable, and changes with every upload,
+ * so it is safe to cache for a long time.
  */
 router.get('/logo/:token', async (req, res) => {
   if (!/^[a-f0-9]{32}$/.test(req.params.token)) return res.status(404).end();
   try {
-    const { rows } = await pool.query('SELECT mime_type, data FROM school_logo WHERE token = $1', [req.params.token]);
+    const { rows } = await pool.query(
+      'SELECT mime_type, data FROM school_logos WHERE token = $1 /* school-scope-ok: looked up by the unguessable logo token */',
+      [req.params.token]
+    );
     if (rows.length === 0) return res.status(404).end();
     res.set('Content-Type', rows[0].mime_type);
     res.set('Cache-Control', 'public, max-age=31536000, immutable');

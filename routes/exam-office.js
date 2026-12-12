@@ -21,6 +21,16 @@ router.post('/login', staffLoginHandler('exam_officer', 'officer'));
 // Everything below this line needs a valid login as 'exam_officer'.
 router.use(requireRole('exam_officer'));
 
+// Every id that arrives from a page is checked against the logged-in school before it is used.
+// An id from another school is treated exactly like an id that does not exist.
+const OWNED_TABLES = ['students', 'teachers', 'subjects', 'classes'];
+async function ownedByThisSchool(table, id, schoolId) {
+  if (!OWNED_TABLES.includes(table)) throw new Error('Unknown table');
+  if (!Number.isInteger(Number(id))) return false;
+  const { rows } = await pool.query(`SELECT 1 FROM ${table} WHERE id = $1 AND school_id = $2`, [Number(id), schoolId]);
+  return rows.length > 0;
+}
+
 // Turns a foreign-key-violation error into a friendly message instead of a raw crash.
 function friendlyDeleteError(err, whatYoureDeleting) {
   if (err.code === '23503') {
@@ -46,8 +56,8 @@ router.get('/fee-status', async (req, res) => {
   const limit = Math.min(Number(pageSize) || 25, 100);
   const offset = (Math.max(Number(page) || 1, 1) - 1) * limit;
 
-  const conditions = [];
-  const params = [];
+  const params = [req.auth.schoolId];
+  const conditions = ['s.school_id = $1'];
 
   if (search) {
     params.push(`%${search}%`);
@@ -60,7 +70,7 @@ router.get('/fee-status', async (req, res) => {
   const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
 
   try {
-    const countRes = await pool.query(`SELECT COUNT(*) FROM students s ${whereClause}`, params);
+    const countRes = await pool.query(`SELECT COUNT(*) FROM students s ${whereClause} /* school-scope-ok: whereClause always starts with school_id = $1 */`, params);
     const total = Number(countRes.rows[0].count);
 
     params.push(term, session, limit, offset);
@@ -69,7 +79,7 @@ router.get('/fee-status', async (req, res) => {
               COALESCE(f.cleared, true) AS cleared
        FROM students s
        LEFT JOIN fee_status f
-         ON f.student_id = s.id AND f.term = $${params.length - 3} AND f.session = $${params.length - 2}
+         ON f.student_id = s.id AND f.school_id = s.school_id AND f.term = $${params.length - 3} AND f.session = $${params.length - 2}
        ${whereClause}
        ORDER BY s.class ASC, s.name ASC
        LIMIT $${params.length - 1} OFFSET $${params.length}`,
@@ -94,13 +104,16 @@ router.post('/fee-status', async (req, res) => {
     return res.status(400).json({ error: 'student_id, term, session and cleared (true/false) are required' });
   }
   try {
+    if (!(await ownedByThisSchool('students', student_id, req.auth.schoolId))) {
+      return res.status(404).json({ error: 'Student not found' });
+    }
     const { rows } = await pool.query(
-      `INSERT INTO fee_status (student_id, term, session, cleared, updated_at)
-       VALUES ($1, $2, $3, $4, NOW())
+      `INSERT INTO fee_status (student_id, term, session, cleared, school_id, updated_at)
+       VALUES ($1, $2, $3, $4, $5, NOW())
        ON CONFLICT (student_id, term, session)
        DO UPDATE SET cleared = $4, updated_at = NOW()
        RETURNING *`,
-      [student_id, term, session, cleared]
+      [student_id, term, session, cleared, req.auth.schoolId]
     );
     res.json({ feeStatus: rows[0] });
   } catch (err) {
@@ -122,8 +135,8 @@ router.get('/pins', async (req, res) => {
   const limit = Math.min(Number(pageSize) || 25, 100);
   const offset = (Math.max(Number(page) || 1, 1) - 1) * limit;
 
-  const conditions = [];
-  const params = [];
+  const params = [req.auth.schoolId];
+  const conditions = ['p.school_id = $1'];
 
   if (status === 'unused') conditions.push(`p.student_id IS NULL`);
   if (status === 'active') conditions.push(`p.student_id IS NOT NULL AND p.uses_count < p.max_uses`);
@@ -136,7 +149,7 @@ router.get('/pins', async (req, res) => {
 
   try {
     const countRes = await pool.query(
-      `SELECT COUNT(*) FROM result_pins p LEFT JOIN students s ON s.id = p.student_id ${whereClause}`,
+      `SELECT COUNT(*) FROM result_pins p LEFT JOIN students s ON s.id = p.student_id AND s.school_id = p.school_id ${whereClause}`,
       params
     );
     const total = Number(countRes.rows[0].count);
@@ -146,7 +159,7 @@ router.get('/pins', async (req, res) => {
       `SELECT p.id, p.code, p.max_uses, p.uses_count, p.created_at, p.first_used_at,
               s.name AS student_name, s.admission_no AS student_admission_no
        FROM result_pins p
-       LEFT JOIN students s ON s.id = p.student_id
+       LEFT JOIN students s ON s.id = p.student_id AND s.school_id = p.school_id
        ${whereClause}
        ORDER BY p.created_at DESC
        LIMIT $${params.length - 1} OFFSET $${params.length}`,
@@ -175,10 +188,10 @@ router.get('/deadline-overrides', async (req, res) => {
     const { rows } = await pool.query(
       `SELECT d.id, d.class, t.id AS teacher_id, t.name AS teacher_name
        FROM deadline_overrides d
-       JOIN teachers t ON t.id = d.teacher_id
-       WHERE d.term = $1 AND d.session = $2
+       JOIN teachers t ON t.id = d.teacher_id AND t.school_id = d.school_id
+       WHERE d.school_id = $3 AND d.term = $1 AND d.session = $2
        ORDER BY d.class ASC, t.name ASC`,
-      [term, session]
+      [term, session, req.auth.schoolId]
     );
     res.json({ overrides: rows });
   } catch (err) {
@@ -198,10 +211,13 @@ router.post('/deadline-overrides', async (req, res) => {
     return res.status(400).json({ error: 'teacher_id, class, term and session are required' });
   }
   try {
+    if (!(await ownedByThisSchool('teachers', teacher_id, req.auth.schoolId))) {
+      return res.status(404).json({ error: 'Teacher not found' });
+    }
     const { rows } = await pool.query(
-      `INSERT INTO deadline_overrides (teacher_id, class, term, session) VALUES ($1, $2, $3, $4)
+      `INSERT INTO deadline_overrides (teacher_id, class, term, session, school_id) VALUES ($1, $2, $3, $4, $5)
        ON CONFLICT (teacher_id, class, term, session) DO NOTHING RETURNING *`,
-      [teacher_id, className, term, session]
+      [teacher_id, className, term, session, req.auth.schoolId]
     );
     res.json({ override: rows[0] || { already_granted: true } });
   } catch (err) {
@@ -216,7 +232,8 @@ router.post('/deadline-overrides', async (req, res) => {
  */
 router.delete('/deadline-overrides/:id', async (req, res) => {
   try {
-    await pool.query('DELETE FROM deadline_overrides WHERE id = $1', [req.params.id]);
+    const { rowCount } = await pool.query('DELETE FROM deadline_overrides WHERE id = $1 AND school_id = $2', [req.params.id, req.auth.schoolId]);
+    if (!rowCount) return res.status(404).json({ error: 'Not found' });
     res.json({ success: true });
   } catch (err) {
     console.error(err);
@@ -237,8 +254,8 @@ router.get('/students', async (req, res) => {
   const limit = Math.min(Number(pageSize) || 25, 100); // hard ceiling so nobody can request 1M rows at once
   const offset = (Math.max(Number(page) || 1, 1) - 1) * limit;
 
-  const conditions = [];
-  const params = [];
+  const params = [req.auth.schoolId];
+  const conditions = ['school_id = $1'];
 
   if (search) {
     params.push(`%${search}%`);
@@ -251,12 +268,12 @@ router.get('/students', async (req, res) => {
   const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
 
   try {
-    const countRes = await pool.query(`SELECT COUNT(*) FROM students ${whereClause}`, params);
+    const countRes = await pool.query(`SELECT COUNT(*) FROM students ${whereClause} /* school-scope-ok: whereClause always starts with school_id = $1 */`, params);
     const total = Number(countRes.rows[0].count);
 
     params.push(limit, offset);
     const { rows } = await pool.query(
-      `SELECT * FROM students ${whereClause} ORDER BY class ASC, name ASC LIMIT $${params.length - 1} OFFSET $${params.length}`,
+      `SELECT * FROM students ${whereClause} /* school-scope-ok: whereClause always starts with school_id = $1 */ ORDER BY class ASC, name ASC LIMIT $${params.length - 1} OFFSET $${params.length}`,
       params
     );
 
@@ -274,18 +291,18 @@ const tidy = (v) => (typeof v === 'string' ? v.trim().replace(/\s+/g, ' ') : '')
 const fullName = (surname, first, middle) => [surname, first, middle].filter(Boolean).join(' ');
 
 // What the school is working on right now — set on the exam office's "Term & session" tab.
-async function getCurrentAcademic(db) {
-  const { rows } = await db.query('SELECT current_term, current_session FROM academic_settings WHERE id = 1');
+async function getCurrentAcademic(db, schoolId) {
+  const { rows } = await db.query('SELECT current_term, current_session FROM schools WHERE id = $1', [schoolId]);
   return rows[0] || { current_term: 'First Term', current_session: '2025/2026' };
 }
 
 // Places a student in a class for a session. If they are already placed in that session
 // (for example the class is being corrected), the class is updated instead.
-async function enrollStudent(db, studentId, session, className, term) {
+async function enrollStudent(db, schoolId, studentId, session, className, term) {
   await db.query(
-    `INSERT INTO enrollments (student_id, session, class, joined_term) VALUES ($1, $2, $3, $4)
+    `INSERT INTO enrollments (student_id, session, class, joined_term, school_id) VALUES ($1, $2, $3, $4, $5)
      ON CONFLICT (student_id, session) DO UPDATE SET class = EXCLUDED.class`,
-    [studentId, session, className, term]
+    [studentId, session, className, term, schoolId]
   );
 }
 
@@ -306,13 +323,13 @@ router.post('/students', async (req, res) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const acad = await getCurrentAcademic(client);
+    const acad = await getCurrentAcademic(client, req.auth.schoolId);
     const { rows } = await client.query(
-      `INSERT INTO students (name, surname, first_name, middle_name, admission_no, class)
-       VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
-      [fullName(surname, firstName, middleName), surname, firstName, middleName || null, admissionNo, className]
+      `INSERT INTO students (name, surname, first_name, middle_name, admission_no, class, school_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+      [fullName(surname, firstName, middleName), surname, firstName, middleName || null, admissionNo, className, req.auth.schoolId]
     );
-    await enrollStudent(client, rows[0].id, acad.current_session, className, acad.current_term);
+    await enrollStudent(client, req.auth.schoolId, rows[0].id, acad.current_session, className, acad.current_term);
     await client.query('COMMIT');
     res.json({ student: rows[0], enrolled: { term: acad.current_term, session: acad.current_session } });
   } catch (err) {
@@ -327,7 +344,8 @@ router.post('/students', async (req, res) => {
 
 router.delete('/students/:id', async (req, res) => {
   try {
-    await pool.query('DELETE FROM students WHERE id = $1', [req.params.id]);
+    const { rowCount } = await pool.query('DELETE FROM students WHERE id = $1 AND school_id = $2', [req.params.id, req.auth.schoolId]);
+    if (!rowCount) return res.status(404).json({ error: 'Not found' });
     res.json({ success: true });
   } catch (err) {
     console.error(err);
@@ -370,9 +388,9 @@ router.put('/students/:id', async (req, res) => {
          middle_name  = CASE WHEN $3::boolean THEN NULLIF($4, '') ELSE middle_name END,
          admission_no = COALESCE($5, admission_no),
          class        = COALESCE($6, class)
-       WHERE id = $7
+       WHERE id = $7 AND school_id = $8
        RETURNING *`,
-      [surname, firstName, has('middle_name'), middleName, admissionNo, className, req.params.id]
+      [surname, firstName, has('middle_name'), middleName, admissionNo, className, req.params.id, req.auth.schoolId]
     );
     if (rows.length === 0) {
       await client.query('ROLLBACK');
@@ -380,8 +398,8 @@ router.put('/students/:id', async (req, res) => {
     }
     // Moving a student to another class changes where they sit in the current session too.
     if (className) {
-      const acad = await getCurrentAcademic(client);
-      await enrollStudent(client, rows[0].id, acad.current_session, className, acad.current_term);
+      const acad = await getCurrentAcademic(client, req.auth.schoolId);
+      await enrollStudent(client, req.auth.schoolId, rows[0].id, acad.current_session, className, acad.current_term);
     }
     await client.query('COMMIT');
     res.json({ student: rows[0] });
@@ -447,7 +465,7 @@ router.post('/students/bulk-import', upload.single('file'), async (req, res) => 
   const results = { inserted: 0, skipped: [] };
   const client = await pool.connect();
   try {
-  const acad = await getCurrentAcademic(client);
+  const acad = await getCurrentAcademic(client, req.auth.schoolId);
   results.enrolled = { term: acad.current_term, session: acad.current_session };
 
   for (let i = 0; i < rows.length; i++) {
@@ -472,11 +490,11 @@ router.post('/students/bulk-import', upload.single('file'), async (req, res) => 
     try {
       await client.query('BEGIN');
       const inserted = await client.query(
-        `INSERT INTO students (name, surname, first_name, middle_name, admission_no, class)
-         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
-        [fullName(surname, firstName, middleName), surname, firstName, middleName || null, admissionNo, className]
+        `INSERT INTO students (name, surname, first_name, middle_name, admission_no, class, school_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+        [fullName(surname, firstName, middleName), surname, firstName, middleName || null, admissionNo, className, req.auth.schoolId]
       );
-      await enrollStudent(client, inserted.rows[0].id, acad.current_session, className, acad.current_term);
+      await enrollStudent(client, req.auth.schoolId, inserted.rows[0].id, acad.current_session, className, acad.current_term);
       await client.query('COMMIT');
       results.inserted++;
     } catch (err) {
@@ -499,7 +517,7 @@ router.post('/students/bulk-import', upload.single('file'), async (req, res) => 
 
 router.get('/subjects', async (req, res) => {
   try {
-    const { rows } = await pool.query('SELECT * FROM subjects ORDER BY name ASC');
+    const { rows } = await pool.query('SELECT * FROM subjects WHERE school_id = $1 ORDER BY name ASC', [req.auth.schoolId]);
     res.json({ subjects: rows });
   } catch (err) {
     console.error(err);
@@ -512,8 +530,8 @@ router.post('/subjects', async (req, res) => {
   if (!name) return res.status(400).json({ error: 'name is required' });
   try {
     const { rows } = await pool.query(
-      'INSERT INTO subjects (name) VALUES ($1) RETURNING *',
-      [name.trim()]
+      'INSERT INTO subjects (name, school_id) VALUES ($1, $2) RETURNING *',
+      [name.trim(), req.auth.schoolId]
     );
     res.json({ subject: rows[0] });
   } catch (err) {
@@ -525,7 +543,8 @@ router.post('/subjects', async (req, res) => {
 
 router.delete('/subjects/:id', async (req, res) => {
   try {
-    await pool.query('DELETE FROM subjects WHERE id = $1', [req.params.id]);
+    const { rowCount } = await pool.query('DELETE FROM subjects WHERE id = $1 AND school_id = $2', [req.params.id, req.auth.schoolId]);
+    if (!rowCount) return res.status(404).json({ error: 'Not found' });
     res.json({ success: true });
   } catch (err) {
     console.error(err);
@@ -537,7 +556,7 @@ router.delete('/subjects/:id', async (req, res) => {
 
 router.get('/teachers', async (req, res) => {
   try {
-    const { rows } = await pool.query('SELECT id, name, email, created_at FROM teachers ORDER BY name ASC');
+    const { rows } = await pool.query('SELECT id, name, email, created_at FROM teachers WHERE school_id = $1 ORDER BY name ASC', [req.auth.schoolId]);
     res.json({ teachers: rows });
   } catch (err) {
     console.error(err);
@@ -554,8 +573,8 @@ router.post('/teachers', async (req, res) => {
   if (problem) return res.status(400).json({ error: problem });
   try {
     const { rows } = await pool.query(
-      'INSERT INTO teachers (name, email, password_hash) VALUES ($1, $2, $3) RETURNING id, name, email',
-      [name.trim(), email.trim(), await hashPassword(password)]
+      'INSERT INTO teachers (name, email, password_hash, school_id) VALUES ($1, $2, $3, $4) RETURNING id, name, email',
+      [name.trim(), email.trim(), await hashPassword(password), req.auth.schoolId]
     );
     res.json({ teacher: rows[0] });
   } catch (err) {
@@ -577,12 +596,12 @@ router.post('/teachers/:id/reset-password', async (req, res) => {
   if (problem) return res.status(400).json({ error: problem });
   try {
     const { rowCount } = await pool.query(
-      'UPDATE teachers SET password_hash = $1 WHERE id = $2',
-      [await hashPassword(password), req.params.id]
+      'UPDATE teachers SET password_hash = $1 WHERE id = $2 AND school_id = $3',
+      [await hashPassword(password), req.params.id, req.auth.schoolId]
     );
     if (rowCount === 0) return res.status(404).json({ error: 'Teacher not found' });
     // Anyone logged in with the old password is logged out everywhere.
-    await endAllSessionsFor('teacher', Number(req.params.id));
+    await endAllSessionsFor('teacher', Number(req.params.id), req.auth.schoolId);
     res.json({ success: true });
   } catch (err) {
     console.error(err);
@@ -592,7 +611,8 @@ router.post('/teachers/:id/reset-password', async (req, res) => {
 
 router.delete('/teachers/:id', async (req, res) => {
   try {
-    await pool.query('DELETE FROM teachers WHERE id = $1', [req.params.id]);
+    const { rowCount } = await pool.query('DELETE FROM teachers WHERE id = $1 AND school_id = $2', [req.params.id, req.auth.schoolId]);
+    if (!rowCount) return res.status(404).json({ error: 'Not found' });
     res.json({ success: true });
   } catch (err) {
     console.error(err);
@@ -607,7 +627,7 @@ const VALID_ARMS = ['A', 'B', 'C', 'D', 'E'];
 
 router.get('/classes', async (req, res) => {
   try {
-    const { rows } = await pool.query('SELECT * FROM classes ORDER BY level ASC, arm ASC');
+    const { rows } = await pool.query('SELECT * FROM classes WHERE school_id = $1 ORDER BY level ASC, arm ASC', [req.auth.schoolId]);
     res.json({ classes: rows });
   } catch (err) {
     console.error(err);
@@ -623,8 +643,8 @@ router.post('/classes', async (req, res) => {
   const name = `${level}${arm}`;
   try {
     const { rows } = await pool.query(
-      'INSERT INTO classes (level, arm, name) VALUES ($1, $2, $3) RETURNING *',
-      [level, arm, name]
+      'INSERT INTO classes (level, arm, name, school_id) VALUES ($1, $2, $3, $4) RETURNING *',
+      [level, arm, name, req.auth.schoolId]
     );
     res.json({ class: rows[0] });
   } catch (err) {
@@ -636,7 +656,8 @@ router.post('/classes', async (req, res) => {
 
 router.delete('/classes/:id', async (req, res) => {
   try {
-    await pool.query('DELETE FROM classes WHERE id = $1', [req.params.id]);
+    const { rowCount } = await pool.query('DELETE FROM classes WHERE id = $1 AND school_id = $2', [req.params.id, req.auth.schoolId]);
+    if (!rowCount) return res.status(404).json({ error: 'Not found' });
     res.json({ success: true });
   } catch (err) {
     console.error(err);
@@ -651,9 +672,11 @@ router.get('/assignments', async (req, res) => {
     const { rows } = await pool.query(
       `SELECT ts.id, ts.class, t.id AS teacher_id, t.name AS teacher_name, sub.id AS subject_id, sub.name AS subject_name
        FROM teacher_subjects ts
-       JOIN teachers t ON t.id = ts.teacher_id
-       JOIN subjects sub ON sub.id = ts.subject_id
-       ORDER BY ts.class ASC, t.name ASC`
+       JOIN teachers t ON t.id = ts.teacher_id AND t.school_id = ts.school_id
+       JOIN subjects sub ON sub.id = ts.subject_id AND sub.school_id = ts.school_id
+       WHERE ts.school_id = $1
+       ORDER BY ts.class ASC, t.name ASC`,
+      [req.auth.schoolId]
     );
     res.json({ assignments: rows });
   } catch (err) {
@@ -668,9 +691,12 @@ router.post('/assignments', async (req, res) => {
     return res.status(400).json({ error: 'teacher_id, subject_id and class are required' });
   }
   try {
+    if (!(await ownedByThisSchool('teachers', teacher_id, req.auth.schoolId)) || !(await ownedByThisSchool('subjects', subject_id, req.auth.schoolId))) {
+      return res.status(404).json({ error: 'Teacher or subject not found' });
+    }
     const { rows } = await pool.query(
-      'INSERT INTO teacher_subjects (teacher_id, subject_id, class) VALUES ($1, $2, $3) RETURNING *',
-      [teacher_id, subject_id, className]
+      'INSERT INTO teacher_subjects (teacher_id, subject_id, class, school_id) VALUES ($1, $2, $3, $4) RETURNING *',
+      [teacher_id, subject_id, className, req.auth.schoolId]
     );
     res.json({ assignment: rows[0] });
   } catch (err) {
@@ -682,7 +708,8 @@ router.post('/assignments', async (req, res) => {
 
 router.delete('/assignments/:id', async (req, res) => {
   try {
-    await pool.query('DELETE FROM teacher_subjects WHERE id = $1', [req.params.id]);
+    const { rowCount } = await pool.query('DELETE FROM teacher_subjects WHERE id = $1 AND school_id = $2', [req.params.id, req.auth.schoolId]);
+    if (!rowCount) return res.status(404).json({ error: 'Not found' });
     res.json({ success: true });
   } catch (err) {
     console.error(err);
@@ -697,8 +724,10 @@ router.get('/form-teachers', async (req, res) => {
     const { rows } = await pool.query(
       `SELECT ftc.id, ftc.class, t.id AS teacher_id, t.name AS teacher_name
        FROM form_teacher_classes ftc
-       JOIN teachers t ON t.id = ftc.teacher_id
-       ORDER BY ftc.class ASC`
+       JOIN teachers t ON t.id = ftc.teacher_id AND t.school_id = ftc.school_id
+       WHERE ftc.school_id = $1
+       ORDER BY ftc.class ASC`,
+      [req.auth.schoolId]
     );
     res.json({ formTeachers: rows });
   } catch (err) {
@@ -713,9 +742,12 @@ router.post('/form-teachers', async (req, res) => {
     return res.status(400).json({ error: 'teacher_id and class are required' });
   }
   try {
+    if (!(await ownedByThisSchool('teachers', teacher_id, req.auth.schoolId))) {
+      return res.status(404).json({ error: 'Teacher not found' });
+    }
     const { rows } = await pool.query(
-      'INSERT INTO form_teacher_classes (teacher_id, class) VALUES ($1, $2) RETURNING *',
-      [teacher_id, className]
+      'INSERT INTO form_teacher_classes (teacher_id, class, school_id) VALUES ($1, $2, $3) RETURNING *',
+      [teacher_id, className, req.auth.schoolId]
     );
     res.json({ formTeacher: rows[0] });
   } catch (err) {
@@ -727,7 +759,8 @@ router.post('/form-teachers', async (req, res) => {
 
 router.delete('/form-teachers/:id', async (req, res) => {
   try {
-    await pool.query('DELETE FROM form_teacher_classes WHERE id = $1', [req.params.id]);
+    const { rowCount } = await pool.query('DELETE FROM form_teacher_classes WHERE id = $1 AND school_id = $2', [req.params.id, req.auth.schoolId]);
+    if (!rowCount) return res.status(404).json({ error: 'Not found' });
     res.json({ success: true });
   } catch (err) {
     console.error(err);

@@ -221,6 +221,10 @@
   </div>
   <div class="card">
     <div class="error-msg" id="loginError"></div>
+    <label for="schoolCode">School code</label>
+    <input type="text" id="schoolCode" placeholder="e.g. GREENFIELD" autocapitalize="characters" autocomplete="off" spellcheck="false" maxlength="20" />
+    <p class="school-code-status" id="schoolCodeStatus"></p>
+
     <label for="officerEmail">Email</label>
     <input type="email" id="officerEmail" autocomplete="email" />
     <label for="officerPassword" style="margin-top:12px;">Password</label>
@@ -523,7 +527,10 @@
   // Is someone already logged in on this browser? The server knows, so a refresh keeps you logged in.
   fetch('/api/auth/me?role=exam_officer')
     .then((r) => r.json())
-    .then((d) => { if (d && d.user) { officer = d.user; boot(); } })
+    .then(async (d) => {
+      if (d && d.user) { if (d.school) await window.setSchoolCode(d.school.code); officer = d.user; boot(); }
+      else if (d && d.school_inactive) { const e = document.getElementById('loginError'); e.textContent = d.error; e.style.display = 'block'; }
+    })
     .catch(() => {});
 
   function showToast(message) {
@@ -553,10 +560,11 @@
       const res = await fetch(`${API_BASE}/api/exam-office/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ school_code: document.getElementById('schoolCode').value, email, password }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Login failed');
+      if (data.school) await window.setSchoolCode(data.school.code);
       officer = data.officer;
       boot();
     } catch (err) {
@@ -576,9 +584,30 @@
     document.getElementById('loginWrap').style.display = 'none';
     document.getElementById('appWrap').style.display = 'block';
     document.getElementById('whoAmI').textContent = `Logged in as ${officer.name}`;
-    await window.academicReady;
+    await window.refreshAcademic();
     applyAcademicDefaults();
+    loadSubscriptionBanner();
     await refreshAll();
+  }
+
+  /* ---------------- SUBSCRIPTION NOTICE ---------------- */
+  // Shows a bar at the top when the school's subscription has 14 days or fewer left.
+  async function loadSubscriptionBanner() {
+    try {
+      const res = await fetch(`${API_BASE}/api/school/mine`);
+      if (!res.ok) return;
+      const { subscription } = await res.json();
+      const old = document.getElementById('subBanner');
+      if (old) old.remove();
+      if (!subscription || subscription.days_left === null || subscription.days_left > 14) return;
+      const bar = document.createElement('div');
+      bar.id = 'subBanner';
+      bar.style.cssText = 'background:var(--warn-bg); color:var(--warn); border:1px solid var(--warn); border-radius:12px; padding:10px 14px; margin-bottom:14px; font-size:13px; font-weight:700;';
+      bar.textContent = subscription.days_left <= 0
+        ? 'Your subscription has ended. Please renew to keep using ResultPro.'
+        : `Your subscription ends in ${subscription.days_left} day${subscription.days_left === 1 ? '' : 's'}. Please renew soon.`;
+      document.getElementById('appWrap').insertBefore(bar, document.getElementById('appWrap').children[1] || null);
+    } catch (err) { /* the notice is a courtesy; never block the page */ }
   }
 
   /* ---------------- SCHOOL PROFILE ---------------- */
@@ -1312,7 +1341,7 @@
     if (!session) return;
 
     try {
-      const res = await fetch(`${API_BASE}/api/term-settings?term=${encodeURIComponent(term)}&session=${encodeURIComponent(session)}`);
+      const res = await fetch(`${API_BASE}/api/term-settings?term=${encodeURIComponent(term)}&session=${encodeURIComponent(session)}&${window.schoolCodeQuery()}`);
       const data = await res.json();
       const s = data.settings || {};
       

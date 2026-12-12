@@ -33,9 +33,9 @@ router.get('/my-subjects', async (req, res) => {
       `SELECT ts.class, ts.subject_id, sub.name AS subject_name
        FROM teacher_subjects ts
        JOIN subjects sub ON sub.id = ts.subject_id
-       WHERE ts.teacher_id = $1
+       WHERE ts.teacher_id = $1 AND ts.school_id = $2
        ORDER BY ts.class ASC, sub.name ASC`,
-      [teacher_id]
+      [teacher_id, req.auth.schoolId]
     );
     res.json({ assignments: rows });
   } catch (err) {
@@ -48,10 +48,10 @@ router.get('/my-subjects', async (req, res) => {
  * Checks whether a teacher is allowed to touch a given class+subject.
  * Returns true/false. Used before letting a roster load or a save happen.
  */
-async function isAssigned(teacherId, className, subjectId) {
+async function isAssigned(schoolId, teacherId, className, subjectId) {
   const { rows } = await pool.query(
-    `SELECT 1 FROM teacher_subjects WHERE teacher_id = $1 AND class = $2 AND subject_id = $3`,
-    [teacherId, className, subjectId]
+    `SELECT 1 FROM teacher_subjects WHERE school_id = $4 AND teacher_id = $1 AND class = $2 AND subject_id = $3`,
+    [teacherId, className, subjectId, schoolId]
   );
   return rows.length > 0;
 }
@@ -76,12 +76,12 @@ function scoreProblem(value, max, label) {
  * Checks a whole batch before anything is saved, so a bad row never leaves a half-saved class.
  * rules = [{ key, max, label }]. Returns an error message, or null if everything is fine.
  */
-async function validateScoreBatch(scores, className, rules) {
+async function validateScoreBatch(schoolId, scores, className, rules) {
   const ids = scores.map((s) => Number(s.student_id));
   if (ids.some((id) => !Number.isInteger(id))) return 'Every row needs a valid student.';
 
   // Every student in the batch must really be in this class.
-  const inClass = await pool.query('SELECT id, name FROM students WHERE class = $1 AND id = ANY($2::int[])', [className, ids]);
+  const inClass = await pool.query('SELECT id, name FROM students WHERE school_id = $3 AND class = $1 AND id = ANY($2::int[])', [className, ids, schoolId]);
   const names = new Map(inClass.rows.map((r) => [r.id, r.name]));
   if (names.size !== new Set(ids).size) return 'Some of these students are not in this class.';
 
@@ -100,10 +100,10 @@ async function validateScoreBatch(scores, className, rules) {
  * has granted this specific teacher an override for this class+term+session.
  * Returns null if saving is allowed, or an error message string if it should be blocked.
  */
-async function checkDeadlineAllowsSave(teacherId, className, term, session) {
+async function checkDeadlineAllowsSave(schoolId, teacherId, className, term, session) {
   const settingsRes = await pool.query(
-    'SELECT teacher_deadline FROM term_settings WHERE term = $1 AND session = $2',
-    [term, session]
+    'SELECT teacher_deadline FROM term_settings WHERE school_id = $3 AND term = $1 AND session = $2',
+    [term, session, schoolId]
   );
   const deadline = settingsRes.rows[0]?.teacher_deadline;
   if (!deadline || new Date(deadline) > new Date()) {
@@ -111,8 +111,8 @@ async function checkDeadlineAllowsSave(teacherId, className, term, session) {
   }
 
   const overrideRes = await pool.query(
-    'SELECT 1 FROM deadline_overrides WHERE teacher_id = $1 AND class = $2 AND term = $3 AND session = $4',
-    [teacherId, className, term, session]
+    'SELECT 1 FROM deadline_overrides WHERE school_id = $5 AND teacher_id = $1 AND class = $2 AND term = $3 AND session = $4',
+    [teacherId, className, term, session, schoolId]
   );
   if (overrideRes.rows.length > 0) {
     return null; // exam office granted this teacher an extension
@@ -133,7 +133,7 @@ router.get('/roster', async (req, res) => {
   }
 
   try {
-    if (!(await isAssigned(teacher_id, className, subject_id))) {
+    if (!(await isAssigned(req.auth.schoolId, teacher_id, className, subject_id))) {
       return res.status(403).json({ error: 'You are not assigned to this subject for this class' });
     }
     const { rows } = await pool.query(
@@ -141,10 +141,10 @@ router.get('/roster', async (req, res) => {
               m.assignment_score, m.test_score, m.status AS mid_term_status
        FROM students s
        LEFT JOIN mid_term_results m
-         ON m.student_id = s.id AND m.subject_id = $2 AND m.term = $3 AND m.session = $4
-       WHERE s.class = $1
+         ON m.student_id = s.id AND m.school_id = s.school_id AND m.subject_id = $2 AND m.term = $3 AND m.session = $4
+       WHERE s.school_id = $5 AND s.class = $1
        ORDER BY s.name ASC`,
-      [className, subject_id, term, session]
+      [className, subject_id, term, session, req.auth.schoolId]
     );
 
     const roster = rows.map((r) => {
@@ -184,16 +184,16 @@ router.post('/midterm-scores', async (req, res) => {
     return res.status(400).json({ error: 'class, subject_id, term, session, teacher_id and scores[] are required' });
   }
 
-  if (!(await isAssigned(teacher_id, className, subject_id))) {
+  if (!(await isAssigned(req.auth.schoolId, teacher_id, className, subject_id))) {
     return res.status(403).json({ error: 'You are not assigned to this subject for this class' });
   }
 
-  const deadlineError = await checkDeadlineAllowsSave(teacher_id, className, term, session);
+  const deadlineError = await checkDeadlineAllowsSave(req.auth.schoolId, teacher_id, className, term, session);
   if (deadlineError) {
     return res.status(403).json({ error: deadlineError, deadline_passed: true });
   }
 
-  const batchProblem = await validateScoreBatch(scores, className, [
+  const batchProblem = await validateScoreBatch(req.auth.schoolId, scores, className, [
     { key: 'assignment_score', max: 15, label: 'Assignment score' },
     { key: 'test_score', max: 15, label: 'Test score' },
   ]);
@@ -208,8 +208,8 @@ router.post('/midterm-scores', async (req, res) => {
       // A field that was NOT sent keeps whatever is already stored, so partial entry still works.
       await client.query(
         `INSERT INTO mid_term_results
-           (student_id, subject_id, teacher_id, class, term, session, assignment_score, test_score, status, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9, NOW())
+           (student_id, subject_id, teacher_id, class, term, session, assignment_score, test_score, status, school_id, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$12, NOW())
          ON CONFLICT (student_id, subject_id, term, session)
          DO UPDATE SET
            assignment_score = CASE WHEN $10::boolean THEN EXCLUDED.assignment_score ELSE mid_term_results.assignment_score END,
@@ -220,16 +220,16 @@ router.post('/midterm-scores', async (req, res) => {
         [
           s.student_id, subject_id, teacher_id, className, term, session,
           toScore(s.assignment_score), toScore(s.test_score), s.status || 'draft',
-          has(s, 'assignment_score'), has(s, 'test_score'),
+          has(s, 'assignment_score'), has(s, 'test_score'), req.auth.schoolId,
         ]
       );
 
       // A record with no scores in it isn't a record. Remove it, so it never shows up for the student.
       await client.query(
         `DELETE FROM mid_term_results
-         WHERE student_id = $1 AND subject_id = $2 AND term = $3 AND session = $4
+         WHERE school_id = $5 AND student_id = $1 AND subject_id = $2 AND term = $3 AND session = $4
            AND assignment_score IS NULL AND test_score IS NULL`,
-        [s.student_id, subject_id, term, session]
+        [s.student_id, subject_id, term, session, req.auth.schoolId]
       );
     }
 
@@ -255,7 +255,7 @@ router.get('/fullterm-roster', async (req, res) => {
   }
 
   try {
-    if (!(await isAssigned(teacher_id, className, subject_id))) {
+    if (!(await isAssigned(req.auth.schoolId, teacher_id, className, subject_id))) {
       return res.status(403).json({ error: 'You are not assigned to this subject for this class' });
     }
     const { rows } = await pool.query(
@@ -264,12 +264,12 @@ router.get('/fullterm-roster', async (req, res) => {
               r.exam_score, r.exam_absent, r.manual_ca_override, r.status AS result_status
        FROM students s
        LEFT JOIN mid_term_results m
-         ON m.student_id = s.id AND m.subject_id = $2 AND m.term = $3 AND m.session = $4
+         ON m.student_id = s.id AND m.school_id = s.school_id AND m.subject_id = $2 AND m.term = $3 AND m.session = $4
        LEFT JOIN results r
-         ON r.student_id = s.id AND r.subject_id = $2 AND r.term = $3 AND r.session = $4
-       WHERE s.class = $1
+         ON r.student_id = s.id AND r.school_id = s.school_id AND r.subject_id = $2 AND r.term = $3 AND r.session = $4
+       WHERE s.school_id = $5 AND s.class = $1
        ORDER BY s.name ASC`,
-      [className, subject_id, term, session]
+      [className, subject_id, term, session, req.auth.schoolId]
     );
 
     const roster = rows.map((r) => {
@@ -321,16 +321,16 @@ router.post('/fullterm-scores', async (req, res) => {
     return res.status(400).json({ error: 'class, subject_id, term, session, teacher_id and scores[] are required' });
   }
 
-  if (!(await isAssigned(teacher_id, className, subject_id))) {
+  if (!(await isAssigned(req.auth.schoolId, teacher_id, className, subject_id))) {
     return res.status(403).json({ error: 'You are not assigned to this subject for this class' });
   }
 
-  const deadlineError = await checkDeadlineAllowsSave(teacher_id, className, term, session);
+  const deadlineError = await checkDeadlineAllowsSave(req.auth.schoolId, teacher_id, className, term, session);
   if (deadlineError) {
     return res.status(403).json({ error: deadlineError, deadline_passed: true });
   }
 
-  const batchProblem = await validateScoreBatch(scores, className, [
+  const batchProblem = await validateScoreBatch(req.auth.schoolId, scores, className, [
     { key: 'exam_score', max: 70, label: 'Exam score' },
     { key: 'manual_ca_override', max: 30, label: 'CA score' },
   ]);
@@ -352,8 +352,8 @@ router.post('/fullterm-scores', async (req, res) => {
 
       await client.query(
         `INSERT INTO results
-           (student_id, subject_id, teacher_id, class, term, session, exam_score, exam_absent, manual_ca_override, status, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, NOW())
+           (student_id, subject_id, teacher_id, class, term, session, exam_score, exam_absent, manual_ca_override, status, school_id, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$14, NOW())
          ON CONFLICT (student_id, subject_id, term, session)
          DO UPDATE SET
            exam_score         = CASE WHEN $11::boolean THEN EXCLUDED.exam_score         ELSE results.exam_score         END,
@@ -365,16 +365,16 @@ router.post('/fullterm-scores', async (req, res) => {
         [
           s.student_id, subject_id, teacher_id, className, term, session,
           examValue, absentValue, toScore(s.manual_ca_override), s.status || 'draft',
-          sendExam, sendAbsent, has(s, 'manual_ca_override'),
+          sendExam, sendAbsent, has(s, 'manual_ca_override'), req.auth.schoolId,
         ]
       );
 
       // Nothing left in the record (no exam, not absent, no manual CA) — remove it.
       await client.query(
         `DELETE FROM results
-         WHERE student_id = $1 AND subject_id = $2 AND term = $3 AND session = $4
+         WHERE school_id = $5 AND student_id = $1 AND subject_id = $2 AND term = $3 AND session = $4
            AND exam_score IS NULL AND exam_absent = false AND manual_ca_override IS NULL`,
-        [s.student_id, subject_id, term, session]
+        [s.student_id, subject_id, term, session, req.auth.schoolId]
       );
     }
 
