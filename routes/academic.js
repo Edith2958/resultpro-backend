@@ -32,35 +32,28 @@ router.get('/', async (req, res) => {
 
 /**
  * PUT /api/academic
- * The exam office sets the current term and session for THEIR school.
- * body: { term: 'First Term', session: '2025/2026' }
+ * The exam office sets the current TERM for THEIR school. (The session only changes through the
+ * Promote students wizard.)
+ * body: { term: 'Second Term' }
  */
 router.put('/', requireRole('exam_officer'), async (req, res) => {
   const term = String(req.body.term || '').trim();
-  // "2025-2026" and "2025 / 2026" are tidied into "2025/2026".
-  const session = String(req.body.session || '').replace(/\s+/g, '').replace('-', '/');
-
   if (!TERMS.includes(term)) {
     return res.status(400).json({ error: 'Term must be First Term, Second Term or Third Term' });
   }
-  const m = /^(\d{4})\/(\d{4})$/.exec(session);
-  if (!m || Number(m[2]) !== Number(m[1]) + 1) {
-    return res.status(400).json({ error: 'Session must look like 2025/2026 — two years that follow each other' });
-  }
-
-  const client = await pool.connect();
   try {
-    await client.query('BEGIN');
-    await client.query('UPDATE schools SET current_term = $1, current_session = $2 WHERE id = $3', [term, session, req.auth.schoolId]);
-    await client.query('INSERT INTO school_sessions (school_id, session) VALUES ($1, $2) ON CONFLICT DO NOTHING', [req.auth.schoolId, session]);
-    await client.query('COMMIT');
+    const current = (await pool.query('SELECT current_session FROM schools WHERE id = $1', [req.auth.schoolId])).rows[0];
+    // The session is NOT typed in by hand: changing it moves every student up a class, which only
+    // the "Promote students" wizard does safely. Sending the current session back is fine.
+    const sent = req.body.session === undefined ? current.current_session : String(req.body.session).replace(/\s+/g, '').replace('-', '/');
+    if (sent !== current.current_session) {
+      return res.status(400).json({ error: `The session is ${current.current_session}. To start a new session, use "Promote students" — it moves every student to their new class safely.` });
+    }
+    await pool.query('UPDATE schools SET current_term = $1 WHERE id = $2', [term, req.auth.schoolId]);
     res.json(await loadAcademic(req.auth.schoolId));
   } catch (err) {
-    await client.query('ROLLBACK');
     console.error(err);
-    res.status(500).json({ error: 'Failed to save the current term and session' });
-  } finally {
-    client.release();
+    res.status(500).json({ error: 'Failed to save the current term' });
   }
 });
 

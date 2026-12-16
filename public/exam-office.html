@@ -264,6 +264,7 @@
         <button onclick="switchTab('pins', 'PINs')">🔑 PINs</button>
         <button onclick="switchTab('school', 'School profile')">🏫 School profile</button>
         <button onclick="switchTab('academic', 'Term & session')">📅 Term &amp; session</button>
+        <button onclick="switchTab('promote', 'Promote students')">🎓 Promote students</button>
       </div>
     </div>
 
@@ -297,6 +298,7 @@
       <div class="add-form" style="border-bottom:none; padding-bottom:0; margin-bottom:14px;">
         <div><label>Search</label><input type="text" id="studentSearch" placeholder="Name or admission no." oninput="debouncedSearch()" /></div>
         <div><label>Filter by class</label><select id="studentClassFilter" onchange="searchStudents()"><option value="">All classes</option></select></div>
+        <div><label>Show</label><select id="studentStatusFilter" onchange="searchStudents()"><option value="active">Current students</option><option value="graduated">Graduated</option><option value="all">Everyone</option></select></div>
         <div></div>
       </div>
 
@@ -431,6 +433,13 @@
 
     <!-- PINS (read-only) -->
     <!-- SCHOOL PROFILE -->
+    <!-- PROMOTE STUDENTS -->
+    <div id="tab-promote" style="display:none;">
+      <p class="section-title">Promote students</p>
+      <p class="empty-note" style="text-align:left; padding:0 0 12px;">At the end of the session, move every student to their next class and start the new session. Last session's scores, rosters and printed results stay exactly as they were.</p>
+      <div id="promoteBody"><p class="empty-note">Loading…</p></div>
+    </div>
+
     <!-- TERM & SESSION -->
     <div id="tab-academic" style="display:none;">
       <p class="section-title">Current term &amp; session</p>
@@ -445,10 +454,10 @@
         <div><label for="academicTerm">Term</label>
           <select id="academicTerm"><option>First Term</option><option>Second Term</option><option>Third Term</option></select>
         </div>
-        <div><label for="academicSession">Session</label><input type="text" id="academicSession" placeholder="e.g. 2025/2026" maxlength="12" /></div>
-        <button class="primary" onclick="saveAcademic()">Save</button>
+        <div><label>Session</label><p id="academicSessionText" style="margin:0; padding:9px 10px; font-size:13px; font-weight:800; background:var(--cream); border:1px solid var(--border); border-radius:4px;">…</p></div>
+        <button class="primary" onclick="saveAcademic()">Save term</button>
       </div>
-      <p class="empty-note" style="text-align:left; padding:0;">Changing the <strong>term</strong> only changes what the pages open on. Changing the <strong>session</strong> also means students you add from then on go into the new session. It does not move existing students up a class.</p>
+      <p class="empty-note" style="text-align:left; padding:0;">Changing the <strong>term</strong> only changes what the pages open on. The <strong>session</strong> changes only when you start a new one in <strong>Promote students</strong>, which moves every student to their new class at the same time.</p>
 
       <p class="section-title" style="font-size:13px; margin-top:20px;">Sessions in the system</p>
       <div id="academicSessionsList"></div>
@@ -729,7 +738,7 @@
     if (!a) return;
     document.getElementById('academicNow').textContent = `${a.current_term} · ${a.current_session}`;
     document.getElementById('academicTerm').value = a.current_term;
-    document.getElementById('academicSession').value = a.current_session;
+    document.getElementById('academicSessionText').textContent = a.current_session;
     document.getElementById('academicSessionsList').innerHTML = (a.sessions || []).map((x) => `
       <div class="list-row"><span>${escapeHtml(x)}</span>${x === a.current_session ? '<span class="meta">current</span>' : ''}</div>`).join('');
   }
@@ -740,21 +749,11 @@
 
   async function saveAcademic() {
     const term = document.getElementById('academicTerm').value;
-    const session = document.getElementById('academicSession').value.trim();
-    if (!session) return showToast('Enter the session, for example 2025/2026.');
-
-    const now = window.ACADEMIC;
-    const cleaned = session.replace(/\s+/g, '').replace('-', '/');
-    let message = `Set the current term to ${term}, ${cleaned}?\n\nTeachers, form teachers and students will open on this term.`;
-    if (now && cleaned !== now.current_session) {
-      message += '\n\nYou are changing the SESSION. Students you add from now on go into the new session. Existing students are not moved up a class.';
-    }
-    if (!confirm(message)) return;
-
+    if (!confirm(`Set the current term to ${term}?\n\nTeachers, form teachers and students will open on this term.`)) return;
     try {
       const res = await fetch(`${API_BASE}/api/academic`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ term, session }),
+        body: JSON.stringify({ term }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
@@ -762,12 +761,169 @@
       applyAcademicDefaults();
       showToast(`Current term set to ${data.current_term}, ${data.current_session}.`);
     } catch (err) {
-      showToast(err.message || 'Could not save the term and session.');
+      showToast(err.message || 'Could not save the term.');
+    }
+  }
+
+  /* ---------------- PROMOTE STUDENTS ---------------- */
+  // promote.classDest: where each class goes.  promote.overrides: students who go somewhere else.
+  const promote = { plan: null, classDest: {}, overrides: {}, previewed: false };
+
+  async function loadPromote() {
+    const body = document.getElementById('promoteBody');
+    try {
+      const res = await fetch(`${API_BASE}/api/promotion/plan`);
+      const plan = await res.json();
+      if (!res.ok) throw new Error(plan.error);
+      promote.plan = plan; promote.overrides = {}; promote.previewed = false; promote.classDest = {};
+      plan.classes.forEach((c) => {
+        promote.classDest[c.class] = c.suggestion.type === 'class' ? c.suggestion.class : c.suggestion.type === 'graduate' ? 'GRADUATE' : 'REPEAT';
+      });
+      renderPromote();
+    } catch (err) {
+      body.innerHTML = `<p class="empty-note">${escapeHtml(err.message || 'Could not load the promotion plan.')}</p>`;
+    }
+  }
+
+  // The choices in a "goes to" box. A class that does not exist yet is marked (new class) — it is created for you.
+  function promoteOptions(selected, current, forStudent) {
+    const plan = promote.plan;
+    const exists = new Set(plan.existing_classes.map((n) => n.toLowerCase()));
+    const names = [...new Set([...plan.existing_classes, ...plan.classes.map((c) => c.class),
+      ...plan.classes.filter((c) => c.suggestion.type === 'class').map((c) => c.suggestion.class)])]
+      .filter((n) => n.toLowerCase() !== current.toLowerCase()).sort();
+    const sel = (v) => (String(selected).toLowerCase() === String(v).toLowerCase() ? ' selected' : '');
+    let html = forStudent ? `<option value=""${sel('')}>Same as the class</option>` : '';
+    html += `<option value="REPEAT"${sel('REPEAT')}>Stay in ${escapeHtml(current)} (repeat)</option>`;
+    names.forEach((n) => { html += `<option value="${escapeHtml(n)}"${sel(n)}>${escapeHtml(n)}${exists.has(n.toLowerCase()) ? '' : ' (new class)'}</option>`; });
+    html += `<option value="GRADUATE"${sel('GRADUATE')}>Graduate — leaves the school</option>`;
+    return html;
+  }
+
+  function renderPromote() {
+    const p = promote.plan;
+    const lp = p.last_promotion;
+    let html = '';
+
+    if (lp && !lp.undone_at) {
+      html += `<div style="background:var(--cream); border-radius:14px; padding:12px 14px; margin-bottom:14px; font-size:13px;">
+        <b>Last promotion:</b> ${escapeHtml(lp.from_session)} → ${escapeHtml(lp.to_session)}
+        ${lp.can_undo
+          ? `<div class="btn-row" style="margin-top:8px;"><button class="small" onclick="undoPromotion()">Undo it</button> <span class="meta">possible until scores are entered in ${escapeHtml(lp.to_session)}</span></div>`
+          : `<div class="meta" style="margin-top:4px;">It can no longer be undone: ${escapeHtml(lp.undo_blocked_reason || '')}</div>`}
+      </div>`;
+    }
+
+    html += `<div style="background:var(--cream); border-radius:14px; padding:14px; margin-bottom:14px;">
+      <p style="font-size:11px; text-transform:uppercase; letter-spacing:.4px; color:var(--text-soft); margin:0;">Starting</p>
+      <p style="font-size:18px; font-weight:800; margin:3px 0 0;">${escapeHtml(p.current_session)} → ${escapeHtml(p.next_session)}</p>
+      <p class="meta" style="margin:4px 0 0;">Now in ${escapeHtml(p.current_term)}. The new session starts in First Term.</p></div>`;
+
+    p.warnings.forEach((w) => { html += `<div style="background:var(--warn-bg); color:var(--warn); border:1px solid var(--warn); border-radius:12px; padding:10px 14px; margin-bottom:12px; font-size:13px; font-weight:700;">${escapeHtml(w)}</div>`; });
+
+    if (!p.classes.length) { document.getElementById('promoteBody').innerHTML = html; return; }
+
+    html += `<p class="meta" style="margin:0 0 10px;">Each class is set to go where it normally goes. Change any box, or open a class to treat one student differently (repeating, or moving to another arm).</p>`;
+    p.classes.forEach((c, i) => {
+      html += `<div style="border:1px solid var(--border); border-radius:14px; padding:12px; margin-bottom:10px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;"><b>${escapeHtml(c.class)}</b><span class="meta">${c.count} student${c.count === 1 ? '' : 's'}</span></div>
+        <label style="margin-top:8px;">Goes to</label>
+        <select onchange="setClassDest(${i}, this.value)">${promoteOptions(promote.classDest[c.class], c.class, false)}</select>
+        <button class="small" style="margin-top:8px;" onclick="toggleClassStudents(${i})">Students ▾</button>
+        <div id="promStudents${i}" style="display:none; margin-top:8px;"></div>
+      </div>`;
+    });
+    html += `<div class="btn-row"><button class="primary" onclick="previewPromotion()">Review the plan</button></div>
+      <div id="promotePreview" style="margin-top:14px;"></div>`;
+    document.getElementById('promoteBody').innerHTML = html;
+  }
+
+  function setClassDest(i, value) {
+    promote.classDest[promote.plan.classes[i].class] = value;
+    // a student who had their own choice for the SAME place as the class no longer needs one
+    document.getElementById('promotePreview').innerHTML = '';
+  }
+
+  function toggleClassStudents(i) {
+    const box = document.getElementById(`promStudents${i}`);
+    if (box.style.display === 'block') { box.style.display = 'none'; return; }
+    const c = promote.plan.classes[i];
+    box.innerHTML = c.students.map((s) => `<div class="list-row"><span>${escapeHtml(s.name)} <span class="meta">${escapeHtml(s.admission_no)}</span></span>
+      <select style="max-width:190px;" onchange="setStudentChoice(${s.id}, this.value)">${promoteOptions(promote.overrides[s.id] || '', c.class, true)}</select></div>`).join('');
+    box.style.display = 'block';
+  }
+
+  function setStudentChoice(studentId, value) {
+    if (value === '') delete promote.overrides[studentId]; else promote.overrides[studentId] = value;
+    document.getElementById('promotePreview').innerHTML = '';
+  }
+
+  function promotePayload() {
+    return { to_session: promote.plan.next_session, class_destinations: promote.classDest, student_overrides: promote.overrides };
+  }
+
+  async function previewPromotion() {
+    const box = document.getElementById('promotePreview');
+    try {
+      const res = await fetch(`${API_BASE}/api/promotion/preview`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(promotePayload()) });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      const s = data.summary;
+      const line = (n, text) => (n ? `<li><b>${n}</b> ${text}</li>` : '');
+      box.innerHTML = `<div style="border:2px solid var(--navy); border-radius:14px; padding:14px;">
+        <p class="section-title" style="margin:0 0 8px;">This is what will happen</p>
+        <ul style="margin:0 0 10px; padding-left:20px; font-size:14px; line-height:1.7;">
+          ${line(s.promoted, 'move up to their next class')}
+          ${line(s.repeating, 'stay in the same class (repeat)')}
+          ${line(s.moved, 'move to a class you chose for them')}
+          ${line(s.graduating, 'graduate and leave the school')}
+        </ul>
+        ${s.new_classes.length ? `<p class="meta" style="margin:0 0 10px;">New classes that will be created: <b>${s.new_classes.map(escapeHtml).join(', ')}</b></p>` : ''}
+        <p class="meta" style="margin:0 0 12px;">The school moves to <b>${escapeHtml(data.to_session)}, First Term</b>. Last session's records are not touched, and you can undo this until scores are entered in the new session.</p>
+        <button class="primary" onclick="startPromotion()">Start ${escapeHtml(data.to_session)}</button>
+      </div>`;
+    } catch (err) {
+      box.innerHTML = `<div style="background:var(--fail-bg); color:var(--fail); border-radius:12px; padding:10px 14px; font-size:13px; font-weight:700;">${escapeHtml(err.message || 'Could not check the plan.')}</div>`;
+    }
+  }
+
+  async function startPromotion() {
+    const to = promote.plan.next_session;
+    if (!confirm(`Start ${to}?\n\nEvery student will be moved as shown. You can undo it until scores are entered in ${to}.`)) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/promotion/start`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(promotePayload()) });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      await window.refreshAcademic();
+      applyAcademicDefaults();
+      await refreshAll();   // student lists and class boxes now show the new classes
+      await loadPromote();
+      const s = data.summary;
+      document.getElementById('promoteBody').insertAdjacentHTML('afterbegin', `<div id="promoteDone" style="background:var(--pass-bg); color:var(--pass); border-radius:12px; padding:12px 14px; margin-bottom:14px; font-size:14px; font-weight:700;">${escapeHtml(data.to_session)} has started. ${s.promoted + s.moved} moved up, ${s.repeating} repeating, ${s.graduating} graduated.</div>`);
+      showToast(`${data.to_session} has started.`);
+    } catch (err) {
+      showToast(err.message || 'The promotion could not be completed.');
+    }
+  }
+
+  async function undoPromotion() {
+    if (!confirm('Undo the last promotion?\n\nEvery student goes back to the class they were in, and the school returns to the earlier session.')) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/promotion/undo`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      await window.refreshAcademic();
+      applyAcademicDefaults();
+      await refreshAll();
+      await loadPromote();
+      showToast(`Undone. The school is back in ${data.session}.`);
+    } catch (err) {
+      showToast(err.message || 'Could not undo the promotion.');
     }
   }
 
   function switchTab(tab, label) {
-    ['students', 'subjects', 'teachers', 'classes', 'assignments', 'formTeachers', 'termSettings', 'fees', 'pins', 'school', 'academic'].forEach(t => {
+    ['students', 'subjects', 'teachers', 'classes', 'assignments', 'formTeachers', 'termSettings', 'fees', 'pins', 'school', 'academic', 'promote'].forEach(t => {
       document.getElementById(`tab-${t}`).style.display = t === tab ? 'block' : 'none';
     });
     document.querySelectorAll('.tab-menu button').forEach(b => b.classList.remove('active'));
@@ -782,6 +938,7 @@
     if (tab === 'termSettings') loadTermSettings();
     if (tab === 'school') loadSchoolProfile();
     if (tab === 'academic') loadAcademicTab();
+    if (tab === 'promote') loadPromote();
     if (tab === 'fees') searchFeeStatus();
     if (tab === 'pins') searchOfficePins();
   }
@@ -849,6 +1006,8 @@
     const params = new URLSearchParams({ page: studentPage, pageSize: STUDENTS_PER_PAGE });
     if (search) params.set('search', search);
     if (classFilter) params.set('class', classFilter);
+    const statusFilter = document.getElementById('studentStatusFilter').value;
+    if (statusFilter !== 'active') params.set('status', statusFilter);
 
     try {
       const res = await fetch(`${API_BASE}/api/exam-office/students?${params.toString()}`);
@@ -860,7 +1019,7 @@
       list.innerHTML = students.length
         ? students.map(s => `
           <div class="list-row" id="student-row-${s.id}">
-            <span>${escapeHtml(s.name)} <span class="meta">— ${s.class}, admission no. ${s.admission_no}</span></span>
+            <span>${escapeHtml(s.name)} <span class="meta">— ${s.status === 'graduated' ? 'graduated ' + escapeHtml(s.graduated_session || '') : s.class}, admission no. ${s.admission_no}</span></span>
             <span>
               <button class="small" onclick="startEditStudent(${s.id})">Edit</button>
               <button class="delete-btn" onclick="deleteItem('students', ${s.id}, loadStudents)">Delete</button>

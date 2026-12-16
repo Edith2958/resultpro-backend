@@ -79,8 +79,10 @@ router.get('/broadsheet', async (req, res) => {
     const subjects = subjectsRes.rows;
 
     const studentsRes = await pool.query(
-      `SELECT id, name, admission_no FROM students WHERE school_id = $2 AND class = $1 ORDER BY name ASC`,
-      [className, req.auth.schoolId]
+      `SELECT s.id, s.name, s.admission_no FROM students s
+       JOIN enrollments e ON e.student_id = s.id AND e.school_id = s.school_id AND e.session = $3 AND e.class = $1
+       WHERE s.school_id = $2 ORDER BY s.name ASC`,
+      [className, req.auth.schoolId, session]
     );
     const students = studentsRes.rows;
 
@@ -170,8 +172,10 @@ router.get('/class-result-slips', async (req, res) => {
     }
 
     const studentsRes = await pool.query(
-      `SELECT id, name, admission_no, photo_url FROM students WHERE school_id = $2 AND class = $1 ORDER BY name ASC`,
-      [className, req.auth.schoolId]
+      `SELECT s.id, s.name, s.admission_no, s.photo_url FROM students s
+       JOIN enrollments e ON e.student_id = s.id AND e.school_id = s.school_id AND e.session = $3 AND e.class = $1
+       WHERE s.school_id = $2 ORDER BY s.name ASC`,
+      [className, req.auth.schoolId, session]
     );
     const students = studentsRes.rows;
 
@@ -320,9 +324,10 @@ router.get('/roster', async (req, res) => {
               t.times_present, t.times_absent, t.total_days,
               t.form_teacher_comment, t.principal_comment
        FROM students s
+       JOIN enrollments e ON e.student_id = s.id AND e.school_id = s.school_id AND e.session = $3 AND e.class = $1
        LEFT JOIN term_records t
          ON t.student_id = s.id AND t.school_id = s.school_id AND t.term = $2 AND t.session = $3
-       WHERE s.school_id = $4 AND s.class = $1
+       WHERE s.school_id = $4
        ORDER BY s.name ASC`,
       [className, term, session, req.auth.schoolId]
     );
@@ -362,8 +367,10 @@ router.post('/term-records', async (req, res) => {
   const ids = records.map((r) => Number(r.student_id));
   if (ids.some((id) => !Number.isInteger(id))) return res.status(400).json({ error: 'Every row needs a valid student.' });
   const inClass = await pool.query(
-    'SELECT id FROM students WHERE school_id = $3 AND class = $1 AND id = ANY($2::int[])',
-    [className, ids, req.auth.schoolId]
+    `SELECT s.id FROM students s
+     JOIN enrollments e ON e.student_id = s.id AND e.school_id = s.school_id AND e.session = $4 AND e.class = $1
+     WHERE s.school_id = $3 AND s.id = ANY($2::int[])`,
+    [className, ids, req.auth.schoolId, session]
   );
   if (inClass.rows.length !== new Set(ids).size) return res.status(400).json({ error: 'Some of these students are not in this class.' });
 

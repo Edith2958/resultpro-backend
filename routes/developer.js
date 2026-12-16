@@ -66,7 +66,7 @@ router.get('/schools', async (req, res) => {
     const { rows } = await pool.query(
       `SELECT s.id, s.code, s.name, s.status, s.suspended_reason, s.subscription_starts_at, s.subscription_ends_at,
               s.created_at, s.current_term, s.current_session,
-              (SELECT COUNT(*) FROM students x WHERE x.school_id = s.id)::int AS students,
+              (SELECT COUNT(*) FROM students x WHERE x.school_id = s.id AND x.status = 'active')::int AS students,
               (SELECT COUNT(*) FROM teachers x WHERE x.school_id = s.id)::int AS teachers,
               (SELECT COUNT(*) FROM result_pins x WHERE x.school_id = s.id)::int AS pins_total,
               (SELECT COUNT(*) FROM result_pins x WHERE x.school_id = s.id AND x.uses_count > 0)::int AS pins_used,
@@ -101,7 +101,7 @@ router.get('/schools/:id', async (req, res) => {
     if (!school) return res.status(404).json({ error: 'School not found' });
     const id = school.id;
     const [byClass, pins, activity, events, officers] = await Promise.all([
-      pool.query('SELECT class, COUNT(*)::int AS students FROM students WHERE school_id = $1 GROUP BY class ORDER BY class ASC', [id]),
+      pool.query("SELECT class, COUNT(*)::int AS students FROM students WHERE school_id = $1 AND status = 'active' GROUP BY class ORDER BY class ASC", [id]),
       pool.query(
         `SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE student_id IS NULL)::int AS unused,
                 COUNT(*) FILTER (WHERE uses_count > 0)::int AS used,
@@ -141,6 +141,9 @@ router.post('/schools', async (req, res) => {
   const officerName = tidy(req.body.officer_name) || 'Exam Officer';
   const officerEmail = tidy(req.body.officer_email);
   const givenPassword = req.body.officer_password ? String(req.body.officer_password) : '';
+  const sessionText = req.body.session ? String(req.body.session).replace(/\s+/g, '').replace('-', '/') : defaultSession();
+  const sm = /^(\d{4})\/(\d{4})$/.exec(sessionText);
+  if (!sm || Number(sm[2]) !== Number(sm[1]) + 1) return res.status(400).json({ error: 'The session must look like 2026/2027 — two years that follow each other' });
 
   if (name.length < 2 || name.length > 120) return res.status(400).json({ error: 'The school name must be 2 to 120 characters' });
   if (!validCode(code)) return res.status(400).json({ error: 'The school code must be 3 to 20 capital letters or digits, with no spaces or dashes (for example GREENFIELD)' });
@@ -155,10 +158,10 @@ router.post('/schools', async (req, res) => {
     const { rows } = await client.query(
       `INSERT INTO schools (code, name, current_term, current_session, subscription_starts_at, subscription_ends_at)
        VALUES ($1, $2, 'First Term', $3, NOW(), NOW() + ($4::int * INTERVAL '1 day')) RETURNING id`,
-      [code, name, defaultSession(), days]
+      [code, name, sessionText, days]
     );
     const schoolId = rows[0].id;
-    await client.query('INSERT INTO school_sessions (school_id, session) VALUES ($1, $2)', [schoolId, defaultSession()]);
+    await client.query('INSERT INTO school_sessions (school_id, session) VALUES ($1, $2)', [schoolId, sessionText]);
     await client.query(
       'INSERT INTO exam_officers (name, email, password_hash, school_id) VALUES ($1, $2, $3, $4)',
       [officerName, officerEmail, await hashPassword(password), schoolId]

@@ -56,7 +56,8 @@ router.get('/fee-status', async (req, res) => {
   const limit = Math.min(Number(pageSize) || 25, 100);
   const offset = (Math.max(Number(page) || 1, 1) - 1) * limit;
 
-  const params = [req.auth.schoolId];
+  // The students who were in the school THAT session, with the class they were in then.
+  const params = [req.auth.schoolId, session];
   const conditions = ['s.school_id = $1'];
 
   if (search) {
@@ -65,23 +66,25 @@ router.get('/fee-status', async (req, res) => {
   }
   if (className) {
     params.push(className);
-    conditions.push(`s.class = $${params.length}`);
+    conditions.push(`e.class = $${params.length}`);
   }
   const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+  const placed = `JOIN enrollments e ON e.student_id = s.id AND e.school_id = s.school_id AND e.session = $2`;
 
   try {
-    const countRes = await pool.query(`SELECT COUNT(*) FROM students s ${whereClause} /* school-scope-ok: whereClause always starts with school_id = $1 */`, params);
+    const countRes = await pool.query(`SELECT COUNT(*) FROM students s ${placed} ${whereClause} /* school-scope-ok: whereClause always starts with school_id = $1 */`, params);
     const total = Number(countRes.rows[0].count);
 
-    params.push(term, session, limit, offset);
+    params.push(term, limit, offset);
     const { rows } = await pool.query(
-      `SELECT s.id, s.name, s.admission_no, s.class,
+      `SELECT s.id, s.name, s.admission_no, e.class AS class,
               COALESCE(f.cleared, true) AS cleared
        FROM students s
+       ${placed}
        LEFT JOIN fee_status f
-         ON f.student_id = s.id AND f.school_id = s.school_id AND f.term = $${params.length - 3} AND f.session = $${params.length - 2}
+         ON f.student_id = s.id AND f.school_id = s.school_id AND f.term = $${params.length - 2} AND f.session = $2
        ${whereClause}
-       ORDER BY s.class ASC, s.name ASC
+       ORDER BY e.class ASC, s.name ASC
        LIMIT $${params.length - 1} OFFSET $${params.length}`,
       params
     );
@@ -251,11 +254,13 @@ router.delete('/deadline-overrides/:id', async (req, res) => {
  */
 router.get('/students', async (req, res) => {
   const { search, class: className, page = 1, pageSize = 25 } = req.query;
+  const status = ['active', 'graduated', 'left', 'all'].includes(req.query.status) ? req.query.status : 'active';
   const limit = Math.min(Number(pageSize) || 25, 100); // hard ceiling so nobody can request 1M rows at once
   const offset = (Math.max(Number(page) || 1, 1) - 1) * limit;
 
   const params = [req.auth.schoolId];
   const conditions = ['school_id = $1'];
+  if (status !== 'all') { params.push(status); conditions.push(`status = $${params.length}`); }
 
   if (search) {
     params.push(`%${search}%`);

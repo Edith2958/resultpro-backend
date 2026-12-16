@@ -76,12 +76,18 @@ function scoreProblem(value, max, label) {
  * Checks a whole batch before anything is saved, so a bad row never leaves a half-saved class.
  * rules = [{ key, max, label }]. Returns an error message, or null if everything is fine.
  */
-async function validateScoreBatch(schoolId, scores, className, rules) {
+async function validateScoreBatch(schoolId, scores, className, session, rules) {
   const ids = scores.map((s) => Number(s.student_id));
   if (ids.some((id) => !Number.isInteger(id))) return 'Every row needs a valid student.';
 
-  // Every student in the batch must really be in this class.
-  const inClass = await pool.query('SELECT id, name FROM students WHERE school_id = $3 AND class = $1 AND id = ANY($2::int[])', [className, ids, schoolId]);
+  // Every student in the batch must really have been in this class IN THIS SESSION
+  // (a student who has since moved up is still in last session's class for last session's scores).
+  const inClass = await pool.query(
+    `SELECT s.id, s.name FROM students s
+     JOIN enrollments e ON e.student_id = s.id AND e.school_id = s.school_id AND e.session = $4 AND e.class = $1
+     WHERE s.school_id = $3 AND s.id = ANY($2::int[])`,
+    [className, ids, schoolId, session]
+  );
   const names = new Map(inClass.rows.map((r) => [r.id, r.name]));
   if (names.size !== new Set(ids).size) return 'Some of these students are not in this class.';
 
@@ -140,9 +146,10 @@ router.get('/roster', async (req, res) => {
       `SELECT s.id AS student_id, s.name, s.admission_no, s.photo_url,
               m.assignment_score, m.test_score, m.status AS mid_term_status
        FROM students s
+       JOIN enrollments e ON e.student_id = s.id AND e.school_id = s.school_id AND e.session = $4 AND e.class = $1
        LEFT JOIN mid_term_results m
          ON m.student_id = s.id AND m.school_id = s.school_id AND m.subject_id = $2 AND m.term = $3 AND m.session = $4
-       WHERE s.school_id = $5 AND s.class = $1
+       WHERE s.school_id = $5
        ORDER BY s.name ASC`,
       [className, subject_id, term, session, req.auth.schoolId]
     );
@@ -193,7 +200,7 @@ router.post('/midterm-scores', async (req, res) => {
     return res.status(403).json({ error: deadlineError, deadline_passed: true });
   }
 
-  const batchProblem = await validateScoreBatch(req.auth.schoolId, scores, className, [
+  const batchProblem = await validateScoreBatch(req.auth.schoolId, scores, className, session, [
     { key: 'assignment_score', max: 15, label: 'Assignment score' },
     { key: 'test_score', max: 15, label: 'Test score' },
   ]);
@@ -263,11 +270,12 @@ router.get('/fullterm-roster', async (req, res) => {
               m.assignment_score, m.test_score,
               r.exam_score, r.exam_absent, r.manual_ca_override, r.status AS result_status
        FROM students s
+       JOIN enrollments e ON e.student_id = s.id AND e.school_id = s.school_id AND e.session = $4 AND e.class = $1
        LEFT JOIN mid_term_results m
          ON m.student_id = s.id AND m.school_id = s.school_id AND m.subject_id = $2 AND m.term = $3 AND m.session = $4
        LEFT JOIN results r
          ON r.student_id = s.id AND r.school_id = s.school_id AND r.subject_id = $2 AND r.term = $3 AND r.session = $4
-       WHERE s.school_id = $5 AND s.class = $1
+       WHERE s.school_id = $5
        ORDER BY s.name ASC`,
       [className, subject_id, term, session, req.auth.schoolId]
     );
@@ -330,7 +338,7 @@ router.post('/fullterm-scores', async (req, res) => {
     return res.status(403).json({ error: deadlineError, deadline_passed: true });
   }
 
-  const batchProblem = await validateScoreBatch(req.auth.schoolId, scores, className, [
+  const batchProblem = await validateScoreBatch(req.auth.schoolId, scores, className, session, [
     { key: 'exam_score', max: 70, label: 'Exam score' },
     { key: 'manual_ca_override', max: 30, label: 'CA score' },
   ]);

@@ -12,6 +12,7 @@ const schoolRoutes = require('./routes/school');
 const academicRoutes = require('./routes/academic');
 const authRoutes = require('./routes/auth');
 const pwaRoutes = require('./routes/pwa');
+const promotionRoutes = require('./routes/promotion');
 
 const app = express();
 
@@ -54,6 +55,7 @@ app.use('/api/term-settings', termSettingsRoutes);
 app.use('/api/developer', developerRoutes);
 app.use('/api/school', schoolRoutes);
 app.use('/api/academic', academicRoutes);
+app.use('/api/promotion', promotionRoutes);
 
 // The homepage is the landing page (role picker). Every other page is reachable directly by name.
 app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'public', 'landing.html')));
@@ -69,4 +71,7 @@ app.use((err, req, res, next) => {
 });
 
 const PORT = process.env.PORT || 4000;
-app.listen(PORT, () => console.log(`ResultPro API listening on port ${PORT}`));
+const httpServer = app.listen(PORT, () => console.log(`ResultPro API listening on port ${PORT}`));
+// A problem while STARTING (for example the port is already taken) must stop the server loudly,
+// not leave a half-working process behind.
+httpServer.on('error', (err) => { console.error('Could not start the server:', err.message); process.exit(1); });

@@ -1,5 +1,15 @@
 const express = require('express');
 const router = express.Router();
+
+// The class a student was in during a given session — not necessarily the class they are in now.
+// (A student who moved up since still shows last year's class on last year's result.)
+async function classInSession(schoolId, student, session) {
+  const { rows } = await pool.query(
+    'SELECT class FROM enrollments WHERE school_id = $1 AND student_id = $2 AND session = $3',
+    [schoolId, student.id, session]
+  );
+  return rows[0] ? rows[0].class : student.class;
+}
 const pool = require('../db/pool');
 const { startSession, requireRole, tooMany } = require('../utils/auth');
 const { limits } = require('../utils/rateLimit');
@@ -84,6 +94,7 @@ router.get('/midterm-result', requireRole('student'), async (req, res) => {
       return res.status(404).json({ error: 'Student not found' });
     }
     const student = studentRes.rows[0];
+    const classThen = await classInSession(req.auth.schoolId, student, session);
 
     const { rows } = await pool.query(
       `SELECT sub.id AS subject_id, sub.name AS subject_name, m.assignment_score, m.test_score
@@ -105,7 +116,7 @@ router.get('/midterm-result', requireRole('student'), async (req, res) => {
     });
 
     res.json({
-      student: { id: student.id, name: student.name, admission_no: student.admission_no, class: student.class, photo_url: student.photo_url },
+      student: { id: student.id, name: student.name, admission_no: student.admission_no, class: classThen, photo_url: student.photo_url },
       term, session, subjects,
     });
   } catch (err) {
@@ -188,7 +199,7 @@ router.get('/verify', async (req, res) => {
 
     res.json({
       valid: true,
-      student: { name: student.name, admission_no: student.admission_no, class: student.class },
+      student: { name: student.name, admission_no: student.admission_no, class: (await classInSession(student.school_id, { id: student_id, class: student.class }, session)) },
       school: await publicProfile(student.school_id),
       term, session,
       total_score: totalScore,
@@ -292,6 +303,7 @@ router.get('/result', requireRole('student'), async (req, res) => {
       return res.status(404).json({ error: 'Student not found' });
     }
     const student = studentRes.rows[0];
+    const classThen = await classInSession(req.auth.schoolId, student, session);
 
     // 1. This student's subject scores, with CA pulled from mid-term
     const scoresRes = await pool.query(
@@ -333,7 +345,7 @@ router.get('/result', requireRole('student'), async (req, res) => {
          LEFT JOIN mid_term_results m
            ON m.student_id = r.student_id AND m.school_id = r.school_id AND m.subject_id = r.subject_id AND m.term = r.term AND m.session = r.session
          WHERE r.school_id = $5 AND r.class = $1 AND r.subject_id = $2 AND r.term = $3 AND r.session = $4`,
-        [student.class, s.subject_id, term, session, req.auth.schoolId]
+        [classThen, s.subject_id, term, session, req.auth.schoolId]
       );
       const entries = classScoresRes.rows.map((r) => ({ studentId: r.student_id, total: Number(r.total) }));
       const ranked = rankByTotal(entries);
@@ -351,7 +363,7 @@ router.get('/result', requireRole('student'), async (req, res) => {
          ON m.student_id = r.student_id AND m.school_id = r.school_id AND m.subject_id = r.subject_id AND m.term = r.term AND m.session = r.session
        WHERE r.school_id = $4 AND r.class = $1 AND r.term = $2 AND r.session = $3
        GROUP BY r.student_id`,
-      [student.class, term, session, req.auth.schoolId]
+      [classThen, term, session, req.auth.schoolId]
     );
     const classEntries = classTotalsRes.rows.map((r) => ({ studentId: r.student_id, total: Number(r.total) }));
     const classRanked = rankByTotal(classEntries);
@@ -372,7 +384,7 @@ router.get('/result', requireRole('student'), async (req, res) => {
     const verification = await buildVerification(req, student.id, term, session);
 
     res.json({
-      student: { id: student.id, name: student.name, admission_no: student.admission_no, class: student.class, photo_url: student.photo_url },
+      student: { id: student.id, name: student.name, admission_no: student.admission_no, class: classThen, photo_url: student.photo_url },
       term, session,
       subjects: subjects.map((s) => ({ ...s, highest: subjectStats[s.subject_id].highest, position: subjectStats[s.subject_id].position })),
       summary: {

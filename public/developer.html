@@ -136,6 +136,7 @@
         <div class="full"><label for="nsName">School name</label><input type="text" id="nsName" maxlength="120" placeholder="e.g. Greenfield Secondary School" /></div>
         <div><label for="nsCode">School code (what people type to log in)</label><input type="text" id="nsCode" maxlength="20" placeholder="e.g. GREENFIELD" autocapitalize="characters" autocomplete="off" oninput="this.value = this.value.toUpperCase().replace(/[^A-Z0-9]/g, '')" /></div>
         <div><label for="nsDays">Subscription (days)</label><input type="number" id="nsDays" value="90" min="1" max="3650" /></div>
+        <div class="full"><label for="nsSession">Starting session (leave empty for the current one)</label><input type="text" id="nsSession" maxlength="9" placeholder="e.g. 2026/2027" /></div>
         <div><label for="nsOfficerName">Exam officer's name</label><input type="text" id="nsOfficerName" placeholder="e.g. Mrs. Bello" /></div>
         <div><label for="nsOfficerEmail">Exam officer's email</label><input type="email" id="nsOfficerEmail" placeholder="officer@theirschool.com" /></div>
         <div class="full"><label for="nsOfficerPassword">Exam officer's password (leave empty to make one for them)</label><input type="text" id="nsOfficerPassword" autocomplete="off" placeholder="at least 8 characters, or leave empty" /></div>
@@ -449,7 +450,7 @@
   async function createSchool() {
     try {
       const data = await api('POST', '/api/developer/schools', {
-        name: document.getElementById('nsName').value, code: document.getElementById('nsCode').value, days: document.getElementById('nsDays').value,
+        name: document.getElementById('nsName').value, code: document.getElementById('nsCode').value, days: document.getElementById('nsDays').value, session: document.getElementById('nsSession').value,
         officer_name: document.getElementById('nsOfficerName').value, officer_email: document.getElementById('nsOfficerEmail').value,
         officer_password: document.getElementById('nsOfficerPassword').value,
       });
@@ -459,7 +460,7 @@
         <div class="secret"><b>${esc(data.school.name)} is ready.</b> Give these to the exam officer — ${data.officer_password ? 'the password is shown only once:' : ''}
           <div class="code-list" style="margin-top:8px;">${esc(handover)}</div>
           <button class="ghost" onclick="copyText(${JSON.stringify(handover).replace(/"/g, '&quot;')})">Copy all</button></div>`;
-      ['nsName', 'nsCode', 'nsOfficerName', 'nsOfficerEmail', 'nsOfficerPassword'].forEach((id) => { document.getElementById(id).value = ''; });
+      ['nsName', 'nsCode', 'nsSession', 'nsOfficerName', 'nsOfficerEmail', 'nsOfficerPassword'].forEach((id) => { document.getElementById(id).value = ''; });
       showToast('School created.');
     } catch (err) { showToast(err.message || 'Could not create the school.'); }
   }
